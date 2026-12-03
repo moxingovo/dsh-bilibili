@@ -253,5 +253,25 @@ describe('playurl and frames', () => {
     expect(() => parseFramesArgs({ bvid: 'BV1GJ411x7h7', mode: 'bogus' })).toThrow('mode must be one of')
     expect(() => parseFramesArgs({ bvid: 'BV1GJ411x7h7', count: 0 })).toThrow('count must be an integer between 1 and')
     expect(() => parseFramesArgs({ bvid: '' })).toThrow('bvid must be a non-empty string')
+    expect(parseFramesArgs({ bvid: 'BV1GJ411x7h7', page: 2, startSec: 10, endSec: 30 })).toEqual({
+      bvid: 'BV1GJ411x7h7', mode: 'auto', count: 8, page: 2, startSec: 10, endSec: 30,
+    })
+    expect(() => parseFramesArgs({ bvid: 'BV1GJ411x7h7', startSec: 30, endSec: 10 })).toThrow('endSec must be greater than startSec')
+  })
+
+  it('supports optional [mm:ss] timestamps in subtitleOutput and multi-part selectors', () => {
+    const out = subtitleOutput({
+      bvid: 'BV1GJ411x7h7',
+      cid: 202,
+      language: 'ai-zh',
+      trackCount: 1,
+      cues: [
+        { from: 5, to: 8, content: 'line 1' },
+        { from: 65, to: 70, content: 'line 2' },
+      ],
+      transcript: 'line 1\nline 2',
+    }, 80_000, true)
+    expect(out.transcript).toBe('[00:05] line 1\n[01:05] line 2')
+    expect(parsePlayUrlArgs({ bvid: 'BV1GJ411x7h7', page: 2, cid: 202, qn: 32 })).toEqual({ bvid: 'BV1GJ411x7h7', page: 2, cid: 202, qn: 32 })
   })
 })

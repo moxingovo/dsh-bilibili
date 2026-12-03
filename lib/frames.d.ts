@@ -40,6 +40,8 @@ declare module '@deepseek-ai/dsh-llm' {
 export declare const BILIBILI_FRAMES_DEFAULT_COUNT = 8;
 /** Upper bound on requested frames; the per-message image cap still applies. */
 export declare const BILIBILI_FRAMES_MAX_COUNT = 12;
+/** Upper bound on mp4 stream size downloaded by `extract` mode (100 MB). */
+export declare const BILIBILI_FRAMES_MAX_DOWNLOAD_BYTES: number;
 /** The modes `bilibili_frames` accepts. */
 export declare const FRAME_MODES: readonly ["auto", "extract"];
 export type BilibiliFrameMode = (typeof FRAME_MODES)[number];
@@ -48,6 +50,10 @@ export interface BilibiliFramesArgs {
     bvid: string;
     mode: BilibiliFrameMode;
     count: number;
+    cid?: number;
+    page?: number;
+    startSec?: number;
+    endSec?: number;
 }
 /** One committed frame image in a `bilibili_frames` outcome. */
 export interface BilibiliFrameImage {
@@ -77,6 +83,10 @@ export declare function parseFramesArgs(args: {
     bvid?: string;
     mode?: string;
     count?: number;
+    cid?: number;
+    page?: number;
+    startSec?: number;
+    endSec?: number;
 }): BilibiliFramesArgs;
 /**
  * Register the `bilibili_frames` tool. The composing plugin owns the

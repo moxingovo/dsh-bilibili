@@ -22,14 +22,18 @@ export declare const PLAYURL_QUALITIES: readonly [16, 32, 48, 64, 80];
 export interface BilibiliPlayUrlArgs {
     bvid: string;
     qn: number;
+    cid?: number;
+    page?: number;
 }
 /**
- * Validate bilibili_playurl arguments: a non-blank bvid and a known qn.
+ * Validate bilibili_playurl arguments: a non-blank bvid, optional cid/page, and a known qn.
  * @param args - the schema-validated tool arguments.
  * @returns the accepted arguments with defaults filled.
  */
 export declare function parsePlayUrlArgs(args: {
     bvid?: string;
+    cid?: number;
+    page?: number;
     qn?: number;
 }): BilibiliPlayUrlArgs;
 /** Format one playurl outcome as the model-facing text block. */
@@ -129,16 +133,22 @@ export interface BilibiliSubtitleOutput {
     transcript: string;
 }
 /**
- * Validate the bvid and optional language preference.
+ * Validate the bvid, optional multi-part selector, language preference, and timestamp toggle.
  * @param args - the schema-validated bilibili_subtitles arguments.
  * @returns the accepted inputs.
  */
 export declare function parseSubtitleArgs(args: {
     bvid: string;
+    cid?: number;
+    page?: number;
     language?: string;
+    includeTimestamps?: boolean;
 }): {
     bvid: string;
+    cid?: number;
+    page?: number;
     language?: string;
+    includeTimestamps?: boolean;
 };
 /**
  * Bound the transcript at the value level, marking any cut.
@@ -154,9 +164,10 @@ export declare function boundTranscript(transcript: string, maxChars: number): {
  * Project one provider result into the bounded output value.
  * @param result - the provider subtitles outcome.
  * @param maxChars - the transcript character cap.
+ * @param includeTimestamps - prefix each cue line with [mm:ss] when true.
  * @returns the bounded output value.
  */
-export declare function subtitleOutput(result: BilibiliSubtitlesResult, maxChars: number): BilibiliSubtitleOutput;
+export declare function subtitleOutput(result: BilibiliSubtitlesResult, maxChars: number, includeTimestamps?: boolean): BilibiliSubtitleOutput;
 /**
  * Format the bounded output as the model-facing text block.
  * @param output - the bounded output value.

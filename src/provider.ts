@@ -132,18 +132,35 @@ export class BilibiliOfficialProvider {
     return mapVideoData(data, request.bvid)
   }
 
+  /** Resolve target part cid and duration: explicit cid wins, then 1-based page, else P1. */
+  private resolvePageInfo(detail: BilibiliVideoDetail, cid?: number, page?: number): { cid: number; duration: number } {
+    if (cid !== undefined) {
+      const matched = detail.pages.find(p => p.cid === cid)
+      return { cid, duration: matched?.duration ?? detail.duration }
+    }
+    if (page !== undefined) {
+      const matched = detail.pages.find(p => p.page === page)
+      if (matched === undefined) {
+        throw new BilibiliError('bilibili video ' + detail.bvid + ' does not have part page=' + String(page) + ' (total parts: ' + String(detail.pages.length) + ')', 'BILIBILI_BAD_REQUEST')
+      }
+      return { cid: matched.cid, duration: matched.duration }
+    }
+    return { cid: detail.cid, duration: detail.pages[0]?.duration ?? detail.duration }
+  }
+
   /** Fetch one video's direct mp4 URL (single-segment durl). */
-  async playurl(request: { readonly bvid: string; readonly qn?: number }, signal?: AbortSignal): Promise<BilibiliPlayUrlResult> {
-    const detail = await this.video(request, signal)
+  async playurl(request: { readonly bvid: string; readonly cid?: number; readonly page?: number; readonly qn?: number }, signal?: AbortSignal): Promise<BilibiliPlayUrlResult> {
+    const detail = await this.video({ bvid: request.bvid }, signal)
+    const target = this.resolvePageInfo(detail, request.cid, request.page)
     const data = await this.requestJson('/x/player/playurl', {
       bvid: request.bvid,
-      cid: detail.cid,
+      cid: target.cid,
       qn: request.qn ?? 64,
       fnval: 0,
       platform: 'html5',
       high_quality: 1,
     }, signal)
-    return mapPlayUrlData(data, request.bvid, detail.cid)
+    return mapPlayUrlData(data, request.bvid, target.cid)
   }
 
   /** Fetch player endpoint metadata (preview sprite) for one video page. */
@@ -187,15 +204,16 @@ export class BilibiliOfficialProvider {
    * WBI-signed player for the track list, then the selected track JSON
    * from its CDN host.
    */
-  async subtitles(request: { readonly bvid: string; readonly language?: string }, signal?: AbortSignal): Promise<BilibiliSubtitlesResult> {
-    const detail = await this.video(request, signal)
-    const data = await this.playerData(request.bvid, detail.cid, signal)
+  async subtitles(request: { readonly bvid: string; readonly cid?: number; readonly page?: number; readonly language?: string }, signal?: AbortSignal): Promise<BilibiliSubtitlesResult> {
+    const detail = await this.video({ bvid: request.bvid }, signal)
+    const target = this.resolvePageInfo(detail, request.cid, request.page)
+    const data = await this.playerData(request.bvid, target.cid, signal)
     const tracks = subtitleTracks(data)
     const track = selectSubtitleTrack(tracks, request.language ?? this.options.subtitleLanguage ?? BILIBILI_DEFAULT_SUBTITLE_LANGUAGE)
     const cues = await this.fetchSubtitleCues(track.url, signal)
     return {
       bvid: request.bvid,
-      cid: detail.cid,
+      cid: target.cid,
       language: track.language,
       trackCount: tracks.length,
       cues,
@@ -211,10 +229,11 @@ export class BilibiliOfficialProvider {
    * segments (`x/v2/dm/web/seg.so`, segment_index 1..N). The XML endpoint is
    * kept as a fallback when a segment request fails.
    */
-  async danmaku(request: { readonly bvid: string; readonly cid?: number }, signal?: AbortSignal): Promise<BilibiliDanmakuResult> {
-    const detail = await this.video(request, signal)
-    const cid = request.cid ?? detail.cid
-    const segmentCount = Math.min(Math.max(Math.ceil(detail.duration / 360), 1), 30)
+  async danmaku(request: { readonly bvid: string; readonly cid?: number; readonly page?: number }, signal?: AbortSignal): Promise<BilibiliDanmakuResult> {
+    const detail = await this.video({ bvid: request.bvid }, signal)
+    const target = this.resolvePageInfo(detail, request.cid, request.page)
+    const cid = target.cid
+    const segmentCount = Math.min(Math.max(Math.ceil(target.duration / 360), 1), 30)
     const entries: BilibiliDanmakuEntry[] = []
     let failed = false
     for (let index = 1; index <= segmentCount; index++) {

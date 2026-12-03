@@ -55,9 +55,13 @@ export declare class BilibiliOfficialProvider {
     video(request: {
         readonly bvid: string;
     }, signal?: AbortSignal): Promise<BilibiliVideoDetail>;
+    /** Resolve target part cid and duration: explicit cid wins, then 1-based page, else P1. */
+    private resolvePageInfo;
     /** Fetch one video's direct mp4 URL (single-segment durl). */
     playurl(request: {
         readonly bvid: string;
+        readonly cid?: number;
+        readonly page?: number;
         readonly qn?: number;
     }, signal?: AbortSignal): Promise<BilibiliPlayUrlResult>;
     /** Fetch player endpoint metadata (preview sprite) for one video page. */
@@ -76,6 +80,8 @@ export declare class BilibiliOfficialProvider {
      */
     subtitles(request: {
         readonly bvid: string;
+        readonly cid?: number;
+        readonly page?: number;
         readonly language?: string;
     }, signal?: AbortSignal): Promise<BilibiliSubtitlesResult>;
     /**
@@ -89,6 +95,7 @@ export declare class BilibiliOfficialProvider {
     danmaku(request: {
         readonly bvid: string;
         readonly cid?: number;
+        readonly page?: number;
     }, signal?: AbortSignal): Promise<BilibiliDanmakuResult>;
     /** Fetch one cursor page of top-level comments (WBI-signed main endpoint). */
     comments(request: {

@@ -276,11 +276,11 @@ export interface BilibiliCommentRepliesResult {
 export interface BilibiliProviderLike {
   search(request: BilibiliSearchRequest, signal?: AbortSignal): Promise<BilibiliSearchResult>
   video(request: { readonly bvid: string }, signal?: AbortSignal): Promise<BilibiliVideoDetail>
-  subtitles(request: { readonly bvid: string; readonly language?: string }, signal?: AbortSignal): Promise<BilibiliSubtitlesResult>
-  playurl(request: { readonly bvid: string; readonly qn?: number }, signal?: AbortSignal): Promise<BilibiliPlayUrlResult>
+  subtitles(request: { readonly bvid: string; readonly cid?: number; readonly page?: number; readonly language?: string }, signal?: AbortSignal): Promise<BilibiliSubtitlesResult>
+  playurl(request: { readonly bvid: string; readonly cid?: number; readonly page?: number; readonly qn?: number }, signal?: AbortSignal): Promise<BilibiliPlayUrlResult>
   playerInfo(request: { readonly bvid: string; readonly cid: number }, signal?: AbortSignal): Promise<BilibiliPlayerInfo>
   fetchBytes(url: string, signal?: AbortSignal): Promise<Uint8Array>
-  danmaku(request: { readonly bvid: string; readonly cid?: number }, signal?: AbortSignal): Promise<BilibiliDanmakuResult>
+  danmaku(request: { readonly bvid: string; readonly cid?: number; readonly page?: number }, signal?: AbortSignal): Promise<BilibiliDanmakuResult>
   comments(request: { readonly bvid?: string; readonly oid?: number; readonly mode?: 'hot' | 'time'; readonly offset?: string }, signal?: AbortSignal): Promise<BilibiliCommentsResult>
   commentReplies(request: { readonly bvid?: string; readonly oid?: number; readonly root: string; readonly page?: number; readonly pageSize?: number }, signal?: AbortSignal): Promise<BilibiliCommentRepliesResult>
 }

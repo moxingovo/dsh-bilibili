@@ -261,10 +261,14 @@ export interface BilibiliProviderLike {
     }, signal?: AbortSignal): Promise<BilibiliVideoDetail>;
     subtitles(request: {
         readonly bvid: string;
+        readonly cid?: number;
+        readonly page?: number;
         readonly language?: string;
     }, signal?: AbortSignal): Promise<BilibiliSubtitlesResult>;
     playurl(request: {
         readonly bvid: string;
+        readonly cid?: number;
+        readonly page?: number;
         readonly qn?: number;
     }, signal?: AbortSignal): Promise<BilibiliPlayUrlResult>;
     playerInfo(request: {
@@ -275,6 +279,7 @@ export interface BilibiliProviderLike {
     danmaku(request: {
         readonly bvid: string;
         readonly cid?: number;
+        readonly page?: number;
     }, signal?: AbortSignal): Promise<BilibiliDanmakuResult>;
     comments(request: {
         readonly bvid?: string;

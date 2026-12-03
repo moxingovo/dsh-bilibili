@@ -24,6 +24,7 @@ export declare const DANMAKU_MODES: readonly [1, 4, 5];
 export interface BilibiliDanmakuArgs {
     bvid: string;
     cid?: number;
+    page?: number;
     offset: number;
     limit: number;
     timeFrom?: number;
@@ -52,6 +53,7 @@ export interface BilibiliDanmakuValue {
 export declare function parseDanmakuArgs(args: {
     bvid?: string;
     cid?: number;
+    page?: number;
     offset?: number;
     limit?: number;
     timeFrom?: number;

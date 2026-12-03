@@ -111,10 +111,9 @@ BILIBILI_SESSDATA=<你的裸 token>
 
 ## 技能
 
-`skills/` 下附带两份技能：
+`skills/` 下附带一份合并精简后的技能：
 
-- `plugin-tool-bilibili` —— 工具用法：参数、返回结构、错误分流、回退方案。
-- `plugin-web-bilibili` —— 宿主侧提供方：配置键、SESSDATA 凭据、WBI 与风控行为、完整错误码表。
+- `plugin-tool-bilibili` —— 统一涵盖 7 个工具的参数用法（多 P、字幕时间戳、抽帧区间、弹幕与评论翻页）与宿主排查（`BILIBILI_SESSDATA` 凭据、WBI/风控行为与完整错误码表）。
 
 **DeepSeek Harness 不会自动加载插件包内的技能。** 把它们复制到用户技能根目录，或在 preset 的
 `skill-filesystem` 里指向已安装的包：
@@ -149,7 +148,7 @@ cp -r node_modules/dsh-plugin-bilibili/skills/* ~/.dsh/skills/
 
 ```sh
 npm ci
-npm test          # 20 项，完全离线（HTTP 全部 mock）
+npm test          # 22 项，完全离线（HTTP 全部 mock）
 npm run typecheck # 针对已发布的 DeepSeek Harness 包执行
 npm run build
 ```

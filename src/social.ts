@@ -39,6 +39,7 @@ export const DANMAKU_MODES = [1, 4, 5] as const
 export interface BilibiliDanmakuArgs {
   bvid: string
   cid?: number
+  page?: number
   offset: number
   limit: number
   timeFrom?: number
@@ -69,6 +70,7 @@ export interface BilibiliDanmakuValue {
 export function parseDanmakuArgs(args: {
   bvid?: string
   cid?: number
+  page?: number
   offset?: number
   limit?: number
   timeFrom?: number
@@ -78,6 +80,8 @@ export function parseDanmakuArgs(args: {
 }): BilibiliDanmakuArgs {
   const bvid = args.bvid?.trim() ?? ''
   if (bvid.length === 0) throw new Error('bvid must be a non-empty string')
+  if (args.cid !== undefined && (!Number.isInteger(args.cid) || args.cid < 1)) throw new Error('cid must be a positive integer')
+  if (args.page !== undefined && (!Number.isInteger(args.page) || args.page < 1)) throw new Error('page must be a positive integer')
   const offset = args.offset ?? 0
   if (!Number.isInteger(offset) || offset < 0) throw new Error('offset must be a non-negative integer')
   const limit = args.limit ?? BILIBILI_DANMAKU_DEFAULT_LIMIT
@@ -97,6 +101,7 @@ export function parseDanmakuArgs(args: {
   return {
     bvid,
     ...args.cid === undefined ? {} : { cid: args.cid },
+    ...args.page === undefined ? {} : { page: args.page },
     offset,
     limit,
     ...timeFrom === undefined ? {} : { timeFrom },
@@ -311,7 +316,8 @@ export function applyBilibiliDanmakuTool(ctx: Context, service: BilibiliProvider
     description: 'Read the full danmaku (bullet comments) of one bilibili video page. Returns every line of the page as time-ordered text, with total/matched counts and the most repeated lines; use offset/limit to page through large videos, and timeFrom/timeTo/keyword/mode to filter. Read-only.',
     parameters: {
       bvid: { type: 'string', required: true, description: 'The video bvid (e.g. BV1GJ411x7h7).' },
-      cid: { type: 'number', description: 'Explicit page cid (multi-part videos). Defaults to the first page.' },
+      page: { type: 'number', description: 'Optional 1-based part number for multi-part videos.' },
+      cid: { type: 'number', description: 'Explicit page cid (takes precedence over page; defaults to the first page).' },
       offset: { type: 'number', description: '0-based start index into the matched lines. Defaults to 0.' },
       limit: { type: 'number', description: 'Lines per call (1-3000, default 500).' },
       timeFrom: { type: 'number', description: 'Only lines at or after this second.' },
@@ -341,7 +347,11 @@ export function applyBilibiliDanmakuTool(ctx: Context, service: BilibiliProvider
     isConcurrencySafe: () => true,
     async execute(args, exec) {
       const input = parseDanmakuArgs({ ...args, bvid: await resolveBvidInput(args.bvid, exec.signal) })
-      const result = await service.danmaku({ bvid: input.bvid, ...input.cid === undefined ? {} : { cid: input.cid } }, exec.signal)
+      const result = await service.danmaku({
+        bvid: input.bvid,
+        ...input.cid === undefined ? {} : { cid: input.cid },
+        ...input.page === undefined ? {} : { page: input.page },
+      }, exec.signal)
       const value = danmakuValue(result.entries, input, result.title)
       return { ...value, cid: result.cid }
     },

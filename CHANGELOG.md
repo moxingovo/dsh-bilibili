@@ -5,6 +5,28 @@ GitHub Release 正文。因此**第一个 `## ` 小节必须正好等于 `packag
 (例如 `## 0.2.3`),并且这一节要自带完整叙述 —— 正文会一直取到下一个 `## ` 为止；
 这段说明本身不能放在两个版本小节之间,否则会被当作正文一起发出去。
 
+## 0.4.0
+
+(2026-12-03) **多 P 视频全链路支持、字幕时间戳、抽帧性能优化，以及技能文档精简合并**。
+
+### 新增与优化
+
+- **多 P 视频全链路支持**：`bilibili_subtitles`、`bilibili_playurl`、`bilibili_frames` 与 `bilibili_danmaku` 均新增可选 `page`（1-based 分 P 序号）和 `cid` 参数；多 P 弹幕分段数改按目标分 P 时长计算，更准确。
+- **`bilibili_subtitles` 新增 `includeTimestamps` 参数**：设为 `true` 时每行输出 `[mm:ss] 文本`，方便与弹幕时间轴和抽帧联动对齐（默认 `false` 保持纯文本向后兼容）。
+- **`bilibili_frames` 抽帧提速与防超时保护**：
+  - `extract` 模式默认请求 480P（`qn=32`）而非 720P（因 ffmpeg 最终会缩放到宽 ≤512px），显著节省下载时间与带宽；
+  - 新增 100MB 体积上限保护，避免长视频下载超时或撑爆临时目录；
+  - 新增可选 `startSec` / `endSec` 参数，支持针对字幕或弹幕定位到的关键时间区间精准抽帧。
+
+### 文档与技能
+
+- **技能精简为 1 份**：将原 `plugin-web-bilibili` 中必要的宿主凭据、WBI/风控行为、错误码表与环境排查要点精炼合并进 `skills/plugin-tool-bilibili/SKILL.md`，移除冗余的 `skills/plugin-web-bilibili/`，消除版本与工具数漂移。
+- 同步更新中英文 README 的工具参数、技能说明与测试计数。
+
+### 验证
+
+- `npm test`（含新增多 P、时间戳字幕与抽帧时间区间测试）、`npm run typecheck` 与 `npm run build` 全部通过。
+
 ## 0.3.0
 
 - add bilibili_danmaku: full per-page danmaku via 6-minute protobuf segments (XML list returns only ~600 lines and stays as fallback); offset/limit paging, time range, keyword and mode filters, mode histogram, most-repeated lines.

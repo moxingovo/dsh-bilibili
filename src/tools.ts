@@ -39,21 +39,30 @@ export const PLAYURL_QUALITIES = [16, 32, 48, 64, 80] as const
 export interface BilibiliPlayUrlArgs {
   bvid: string
   qn: number
+  cid?: number
+  page?: number
 }
 
 /**
- * Validate bilibili_playurl arguments: a non-blank bvid and a known qn.
+ * Validate bilibili_playurl arguments: a non-blank bvid, optional cid/page, and a known qn.
  * @param args - the schema-validated tool arguments.
  * @returns the accepted arguments with defaults filled.
  */
-export function parsePlayUrlArgs(args: { bvid?: string; qn?: number }): BilibiliPlayUrlArgs {
+export function parsePlayUrlArgs(args: { bvid?: string; cid?: number; page?: number; qn?: number }): BilibiliPlayUrlArgs {
   const bvid = args.bvid?.trim() ?? ''
   if (bvid.length === 0) throw new Error('bvid must be a non-empty string')
   const qn = args.qn ?? 64
   if (!PLAYURL_QUALITIES.includes(qn as (typeof PLAYURL_QUALITIES)[number])) {
     throw new Error('qn must be one of ' + PLAYURL_QUALITIES.join(', '))
   }
-  return { bvid, qn }
+  if (args.cid !== undefined && (!Number.isInteger(args.cid) || args.cid < 1)) throw new Error('cid must be a positive integer')
+  if (args.page !== undefined && (!Number.isInteger(args.page) || args.page < 1)) throw new Error('page must be a positive integer')
+  return {
+    bvid,
+    qn,
+    ...args.cid === undefined ? {} : { cid: args.cid },
+    ...args.page === undefined ? {} : { page: args.page },
+  }
 }
 
 /** Format one playurl outcome as the model-facing text block. */
@@ -337,18 +346,45 @@ export interface BilibiliSubtitleOutput {
   transcript: string
 }
 
+/** Format seconds as mm:ss (hours fold into minutes). */
+function clock(seconds: number): string {
+  const whole = Math.max(0, Math.floor(seconds))
+  const minutes = Math.floor(whole / 60)
+  return String(minutes).padStart(2, '0') + ':' + String(whole % 60).padStart(2, '0')
+}
+
 /**
- * Validate the bvid and optional language preference.
+ * Validate the bvid, optional multi-part selector, language preference, and timestamp toggle.
  * @param args - the schema-validated bilibili_subtitles arguments.
  * @returns the accepted inputs.
  */
-export function parseSubtitleArgs(args: { bvid: string; language?: string }): { bvid: string; language?: string } {
+export function parseSubtitleArgs(args: {
+  bvid: string
+  cid?: number
+  page?: number
+  language?: string
+  includeTimestamps?: boolean
+}): {
+  bvid: string
+  cid?: number
+  page?: number
+  language?: string
+  includeTimestamps?: boolean
+} {
   const bvid = args.bvid.trim()
   if (bvid.length === 0) throw new Error('bvid must be a non-empty string')
   if (!BVID_PATTERN.test(bvid)) throw new Error('bvid must look like BV followed by 10 letters or digits (e.g. BV1GJ411x7h7)')
+  if (args.cid !== undefined && (!Number.isInteger(args.cid) || args.cid < 1)) throw new Error('cid must be a positive integer')
+  if (args.page !== undefined && (!Number.isInteger(args.page) || args.page < 1)) throw new Error('page must be a positive integer')
   const language = args.language === undefined ? undefined : args.language.trim()
   if (language !== undefined && language.length === 0) throw new Error('language must be a non-empty string')
-  return { bvid, ...language === undefined ? {} : { language } }
+  return {
+    bvid,
+    ...args.cid === undefined ? {} : { cid: args.cid },
+    ...args.page === undefined ? {} : { page: args.page },
+    ...language === undefined ? {} : { language },
+    ...args.includeTimestamps === true ? { includeTimestamps: true } : {},
+  }
 }
 
 /**
@@ -366,10 +402,14 @@ export function boundTranscript(transcript: string, maxChars: number): { transcr
  * Project one provider result into the bounded output value.
  * @param result - the provider subtitles outcome.
  * @param maxChars - the transcript character cap.
+ * @param includeTimestamps - prefix each cue line with [mm:ss] when true.
  * @returns the bounded output value.
  */
-export function subtitleOutput(result: BilibiliSubtitlesResult, maxChars: number): BilibiliSubtitleOutput {
-  const bounded = boundTranscript(result.transcript, maxChars)
+export function subtitleOutput(result: BilibiliSubtitlesResult, maxChars: number, includeTimestamps = false): BilibiliSubtitleOutput {
+  const raw = includeTimestamps
+    ? result.cues.map(cue => '[' + clock(cue.from) + '] ' + cue.content).join('\n')
+    : result.transcript
+  const bounded = boundTranscript(raw, maxChars)
   return {
     bvid: result.bvid,
     cid: result.cid,
@@ -421,10 +461,13 @@ export function presentSubtitleResult(_args: unknown, _result: ToolResult): unde
 export function applyBilibiliSubtitleTool(ctx: Context, service: BilibiliProviderLike, maxChars: number, timeoutMs: number): void {
   ctx.tools.register(defineTool({
     name: 'bilibili_subtitles',
-    description: 'Fetch one bilibili video\'s subtitle transcript by bvid. Returns the merged cue text (language, cue count, and truncation flag included). Videos without an accessible track fail with a structured error.',
+    description: 'Fetch one bilibili video\'s subtitle transcript by bvid (supports multi-part videos via page or cid, and optional [mm:ss] timestamps). Returns the merged cue text (language, cue count, and truncation flag included). Videos without an accessible track fail with a structured error.',
     parameters: {
       bvid: { type: 'string', required: true, description: 'The video bvid (e.g. BV1GJ411x7h7).' },
+      page: { type: 'number', description: 'Optional 1-based part number for multi-part videos.' },
+      cid: { type: 'number', description: 'Optional explicit cid (takes precedence over page).' },
       language: { type: 'string', description: 'Preferred subtitle language tag (e.g. zh-CN). Exact match wins; otherwise the first track.' },
+      includeTimestamps: { type: 'boolean', description: 'Prefix each line with [mm:ss] timestamps (default false).' },
     },
     output: {
       schema: {
@@ -448,7 +491,7 @@ export function applyBilibiliSubtitleTool(ctx: Context, service: BilibiliProvide
     async execute(args, exec) {
       const input = parseSubtitleArgs({ ...args, bvid: await resolveBvidInput(args.bvid, exec.signal) })
       const result = await service.subtitles(input, exec.signal)
-      return subtitleOutput(result, maxChars)
+      return subtitleOutput(result, maxChars, input.includeTimestamps === true)
     },
     presentCall: presentSubtitleCall,
     presentResult: presentSubtitleResult,
@@ -464,9 +507,11 @@ export function applyBilibiliSubtitleTool(ctx: Context, service: BilibiliProvide
 export function applyBilibiliPlayUrlTool(ctx: Context, service: BilibiliProviderLike, timeoutMs: number): void {
   ctx.tools.register(defineTool({
     name: 'bilibili_playurl',
-    description: 'Fetch the direct mp4 play URL for one bilibili video by bvid. Returns the stream URL, the granted quality, and the encoded size. Use for downloads or frame extraction; higher qualities require a logged-in cookie.',
+    description: 'Fetch the direct mp4 play URL for one bilibili video by bvid (supports multi-part videos via page or cid). Returns the stream URL, the granted quality, and the encoded size. Use for downloads or frame extraction; higher qualities require a logged-in cookie.',
     parameters: {
       bvid: { type: 'string', required: true, description: 'The video bvid (e.g. BV1GJ411x7h7).' },
+      page: { type: 'number', description: 'Optional 1-based part number for multi-part videos.' },
+      cid: { type: 'number', description: 'Optional explicit cid (takes precedence over page).' },
       qn: { type: 'number', enum: [...PLAYURL_QUALITIES], description: 'Quality: 16=360P, 32=480P, 64=720P (default), 80=1080P.' },
     },
     output: {

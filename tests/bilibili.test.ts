@@ -1,12 +1,14 @@
 /** dsh-bilibili plugin tests against the published @deepseek-ai peer deps. */
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { BilibiliOfficialProvider, browserHeaders, BILIBILI_BROWSER_HEADERS, mapPlayUrlData, mapSearchData, mapVideoData, parseSubtitleCues, previewPicOf, selectSubtitleTrack, subtitleTracks } from '../src/provider.ts'
+import { BilibiliOfficialProvider, browserHeaders, BILIBILI_BROWSER_HEADERS, decodeXmlEntities, mapPlayUrlData, mapSearchData, mapVideoData, parseSubtitleCues, previewPicOf, selectSubtitleTrack, subtitleTracks } from '../src/provider.ts'
+import { resolveBvidInput } from '../src/links.ts'
+import { wbiSign } from '../src/wbi.ts'
 import { BilibiliError } from '../src/types.ts'
 import { boundTranscript, formatPlayUrlOutput, formatSearchOutput, formatSubtitleOutput, formatVideoOutput, parsePlayUrlArgs, parseSearchArgs, parseSubtitleArgs, parseVideoArgs, subtitleOutput } from '../src/tools.ts'
 import { DEFAULT_FFMPEG_ENV, parseFramesArgs, resolveFfmpegCommand } from '../src/frames.ts'
@@ -350,5 +352,30 @@ describe('ffmpeg resolution', () => {
   it('honours a custom environment variable name', () => {
     expect(resolveFfmpegCommand({ ffmpegEnv: 'MY_FFMPEG' }, { MY_FFMPEG: 'x/ffmpeg' })).toBe('x/ffmpeg')
     expect(resolveFfmpegCommand({ ffmpegEnv: 'MY_FFMPEG' }, { [DEFAULT_FFMPEG_ENV]: 'y/ffmpeg' })).toBe('ffmpeg')
+  })
+})
+
+
+describe('bugfix regressions', () => {
+  it('keeps wbiSign output consistent with filtered signing parameters', () => {
+    const signed = wbiSign({ keyword: "hello (world)!'*" }, 'a'.repeat(32), 'b'.repeat(32), 1700000000)
+    expect(signed.keyword).toBe('hello world')
+    expect(signed.wts).toBe('1700000000')
+    expect(signed.w_rid).toMatch(/^[0-9a-f]{32}$/)
+  })
+
+  it('decodes hex XML entities and guards out-of-range code points', () => {
+    expect(decodeXmlEntities('A&#x41;&#66;&amp;')).toBe('AAB&')
+    expect(decodeXmlEntities('bad &#999999999; &#x110000; ok')).toBe('bad &#999999999; &#x110000; ok')
+  })
+
+  it('rejects non-2xx image responses in fetchBytes', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('Forbidden', { status: 403 }))
+    await expect(new BilibiliOfficialProvider().fetchBytes('https://i0.hdslb.com/bfs/archive/test.jpg')).rejects.toThrow('HTTP 403')
+  })
+
+  it('blocks b23.tv redirects pointing outside bilibili domains', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 302, headers: { location: 'http://127.0.0.1/internal' } }))
+    await expect(resolveBvidInput('https://b23.tv/abc123')).rejects.toThrow('outside bilibili domain')
   })
 })

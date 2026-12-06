@@ -227,6 +227,9 @@ export class BilibiliOfficialProvider {
     if (response.status >= 300 && response.status < 400) {
       throw new BilibiliError('bilibili refused an image redirect (HTTP ' + String(response.status) + ')', 'BILIBILI_REDIRECT_REFUSED')
     }
+    if (!response.ok) {
+      throw new BilibiliError('bilibili image returned HTTP ' + String(response.status), 'BILIBILI_REQUEST_FAILED')
+    }
     return new Uint8Array(await response.arrayBuffer())
   }
 
@@ -273,7 +276,6 @@ export class BilibiliOfficialProvider {
     const cid = target.cid
     const segmentCount = Math.min(Math.max(Math.ceil(target.duration / 360), 1), 30)
     const entries: BilibiliDanmakuEntry[] = []
-    let failed = false
     for (let index = 1; index <= segmentCount; index++) {
       try {
         const bytes = await this.fetchBinary('/x/v2/dm/web/seg.so', {
@@ -285,11 +287,10 @@ export class BilibiliOfficialProvider {
         entries.push(...parseDanmakuSegment(bytes))
       } catch (error: unknown) {
         if (signal?.aborted === true) throw error
-        failed = true
         break
       }
     }
-    if (failed || entries.length === 0) {
+    if (entries.length === 0) {
       const xml = await this.fetchText('/x/v1/dm/list.so', { oid: cid }, signal)
       return { bvid: request.bvid, cid, title: detail.title, entries: parseDanmakuXml(xml) }
     }
@@ -386,7 +387,14 @@ export class BilibiliOfficialProvider {
     allowBusinessError = false,
   ): Promise<unknown> {
     const url = new URL(path, this.options.baseUrl ?? BILIBILI_DEFAULT_BASE_URL)
-    for (const [key, value] of Object.entries(params)) url.searchParams.set(key, String(value))
+    if (Object.prototype.hasOwnProperty.call(params, 'w_rid')) {
+      const encoded = Object.entries(params)
+        .map(([key, value]) => encodeURIComponent(key) + '=' + encodeURIComponent(String(value)))
+        .join('&')
+      if (encoded.length > 0) url.search = '?' + encoded
+    } else {
+      for (const [key, value] of Object.entries(params)) url.searchParams.set(key, String(value))
+    }
     const cookie = this.cookieHeader(this.resolveCookie())
     const headers = browserHeaders(this.userAgent(), { accept: 'application/json' })
     if (cookie !== undefined) headers.cookie = cookie
@@ -861,7 +869,14 @@ export function decodeXmlEntities(value: string): string {
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
     .replace(/&#39;|&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_match, code: string) => String.fromCodePoint(Number(code)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (match, hex: string) => {
+      const cp = Number.parseInt(hex, 16)
+      return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match
+    })
+    .replace(/&#(\d+);/g, (match, code: string) => {
+      const cp = Number(code)
+      return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match
+    })
     .replace(/&amp;/g, '&')
 }
 

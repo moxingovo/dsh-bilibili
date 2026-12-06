@@ -49,12 +49,15 @@ export function wbiSign(
   nowSec: number = Math.floor(Date.now() / 1000),
 ): Record<string, string> {
   const withWts: Record<string, string | number> = { ...params, wts: nowSec }
-  const query = Object.keys(withWts)
+  const cleaned: Record<string, string> = {}
+  for (const [key, value] of Object.entries(withWts)) {
+    cleaned[key] = String(value).replace(WBI_FILTER_CHARS, '')
+  }
+  const query = Object.keys(cleaned)
     .sort()
-    .map(key => key + '=' + encodeURIComponent(String(withWts[key]).replace(WBI_FILTER_CHARS, '')))
+    .map(key => encodeURIComponent(key) + '=' + encodeURIComponent(cleaned[key] ?? ''))
     .join('&')
   const wRid = createHash('md5').update(query + mixinKey(imgKey + subKey)).digest('hex')
-  const signed: Record<string, string> = { w_rid: wRid }
-  for (const [key, value] of Object.entries(withWts)) signed[key] = String(value)
+  const signed: Record<string, string> = { ...cleaned, w_rid: wRid }
   return signed
 }

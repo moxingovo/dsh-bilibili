@@ -5,6 +5,22 @@ GitHub Release 正文。因此**第一个 `## ` 小节必须正好等于 `packag
 (例如 `## 0.2.3`),并且这一节要自带完整叙述 —— 正文会一直取到下一个 `## ` 为止；
 这段说明本身不能放在两个版本小节之间,否则会被当作正文一起发出去。
 
+## 0.4.2
+
+(2026-12-06) **WBI 签名一致性修复、短链安全加固、图片/弹幕健壮性优化与技能文档对齐**。
+
+### 修复与优化
+
+- **修复 `wbiSign` 过滤字符与请求参数不一致**：签名结果同步输出剔除 `!'()*` 后的参数值，且带 `w_rid` 的请求使用 `encodeURIComponent` 构造查询串（空格编为 `%20`），确保签名与实际发出的参数严格一致。
+- **修复 `fetchBytes` 漏检 `response.ok`**：图床返回 403/404/5xx 时直接抛出结构化 `BILIBILI_REQUEST_FAILED`，不再把错误页 HTML 当成图片字节返回。
+- **加固 `b23.tv` 短链解析**：补充单跳 10s 超时、完整浏览器请求头、连接释放以及重定向域名白名单（仅限 `b23.tv` / `*.bilibili.com`），防止 SSRF。
+- **加固 XML 弹幕实体解码与分段降级**：`decodeXmlEntities` 支持十六进制 `&#x...;` 并防护越界码点避免 `RangeError`；分段拉弹幕仅在未拉到任何条目时回落 XML，不再丢弃已成功拉取的前序分段。
+- **同步更新技能文档**：`skills/plugin-tool-bilibili/SKILL.md` 补齐 `cookieFile` 与 `ffmpegPath` / `BILI_FFMPEG` 说明。
+
+### 验证
+
+- `npm run typecheck`、`npm run build`、`npm test`（33/33）全部通过。
+
 ## 0.4.1
 
 (2026-12-06) **完整浏览器请求头防风控、`cookieFile` 热读取与 `ffmpegPath` 显式配置**（合并 PR #3，修复 Issue #2）。

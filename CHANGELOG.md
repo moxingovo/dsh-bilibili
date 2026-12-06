@@ -5,6 +5,20 @@ GitHub Release 正文。因此**第一个 `## ` 小节必须正好等于 `packag
 (例如 `## 0.2.3`),并且这一节要自带完整叙述 —— 正文会一直取到下一个 `## ` 为止；
 这段说明本身不能放在两个版本小节之间,否则会被当作正文一起发出去。
 
+## 0.4.1
+
+(2026-12-06) **完整浏览器请求头防风控、`cookieFile` 热读取与 `ffmpegPath` 显式配置**（合并 PR #3，修复 Issue #2）。
+
+### 修复与新增
+
+- **补齐完整浏览器请求头**：新增 `BILIBILI_BROWSER_HEADERS` 与 `browserHeaders()`，为所有 API、字幕 CDN、图片 CDN、弹幕（`fetchText` / `fetchBinary`）、匿名 bootstrap 及视频流下载统一附带 `Referer`、`Origin`、`Accept-Language`、`sec-ch-ua*`、`sec-fetch-*`，修复仅带 `User-Agent` 触发风控返回 0 条结果 / `-412` 或 CDN 403 的问题。
+- **新增 `cookieFile` 配置项**：支持从本地文件读取裸 `SESSDATA` 或完整 Cookie 头，按 `cookie` > `cookieFile` > `cookieEnv` 优先级在每次请求时实时读取，更换 token 无需重启应用。
+- **支持显式指定 ffmpeg 路径并修复失败探测缓存**：新增 `ffmpegPath` 配置与 `BILI_FFMPEG` 环境变量回退（默认回落 PATH 上的 `ffmpeg`）；`hasFfmpeg()` 改为仅缓存成功的探测结果，后续安装 ffmpeg 后无需重启。
+
+### 验证
+
+- `npm run typecheck`、`npm run build`、`npm test`（29/29）全部通过。
+
 ## 0.4.0
 
 (2026-12-03) **多 P 视频全链路支持、字幕时间戳、抽帧性能优化，以及技能文档精简合并**。

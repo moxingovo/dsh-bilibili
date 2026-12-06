@@ -9,7 +9,8 @@
  * - the video cover image as a single-frame fallback.
  *
  * `extract` mode downloads the direct mp4 and runs ffmpeg to produce evenly
- * spaced PNG frames; it requires ffmpeg on PATH and is capped by the
+ * spaced PNG frames; the executable comes from the plugin config `ffmpegPath`,
+ * then the BILI_FFMPEG environment variable, then PATH. It is capped by the
  * deployment's per-message image limits.
  *
  * The tool strictly gates on the calling route's declared image input (the
@@ -28,6 +29,7 @@ import type { ContentBlock, LlmRuntime } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { GenericCallView, ToolExecution, ToolResult } from '@deepseek-ai/dsh-tools'
 import { resolveBvidInput } from './links.ts'
+import { browserHeaders, BILIBILI_DEFAULT_USER_AGENT } from './provider.ts'
 import type { BilibiliProviderLike } from './types.ts'
 
 /**
@@ -49,6 +51,35 @@ declare module '@deepseek-ai/dsh-llm' {
 
 /** Default frame count for `extract` mode. */
 export const BILIBILI_FRAMES_DEFAULT_COUNT = 8
+
+/** Environment variable naming an explicit ffmpeg executable. */
+export const DEFAULT_FFMPEG_ENV = 'BILI_FFMPEG'
+
+/** Options for the frames tool beyond the provider instance. */
+export interface BilibiliFramesOptions {
+  /** ffmpeg executable: an absolute path or a PATH name; defaults to `ffmpeg`. */
+  ffmpegPath?: string
+  /** Environment variable consulted when `ffmpegPath` is unset; defaults to BILI_FFMPEG. */
+  ffmpegEnv?: string
+}
+
+/**
+ * Resolve the ffmpeg executable the `extract` mode runs.
+ *
+ * A host whose ffmpeg is outside PATH (or whose process environment predates
+ * the install) can name it here instead of changing PATH for the whole system.
+ * @param options - the frames options from plugin config.
+ * @param env - the environment to read (injected for tests).
+ * @returns the configured path, else the environment override, else `ffmpeg`.
+ */
+export function resolveFfmpegCommand(options: BilibiliFramesOptions = {}, env: Readonly<Record<string, string | undefined>> = process.env): string {
+  const configured = options.ffmpegPath?.trim()
+  if (configured !== undefined && configured.length > 0) return configured
+  const envName = options.ffmpegEnv ?? DEFAULT_FFMPEG_ENV
+  const fromEnv = env[envName]?.trim()
+  if (fromEnv !== undefined && fromEnv.length > 0) return fromEnv
+  return 'ffmpeg'
+}
 
 /** Upper bound on requested frames; the per-message image cap still applies. */
 export const BILIBILI_FRAMES_MAX_COUNT = 12
@@ -188,28 +219,33 @@ function runCommand(command: string, args: readonly string[], signal?: AbortSign
   })
 }
 
-/** Detect ffmpeg on PATH, cached per process. */
-let ffmpegAvailable: boolean | undefined
-async function hasFfmpeg(): Promise<boolean> {
-  if (ffmpegAvailable !== undefined) return ffmpegAvailable
+/**
+ * Detect one ffmpeg executable. Only a successful probe is cached: an ffmpeg
+ * installed after the first failure is picked up by the next call instead of
+ * requiring a process restart.
+ */
+const ffmpegReady = new Set<string>()
+async function hasFfmpeg(command: string): Promise<boolean> {
+  if (ffmpegReady.has(command)) return true
   try {
-    await runCommand('ffmpeg', ['-version'])
-    ffmpegAvailable = true
+    await runCommand(command, ['-version'])
+    ffmpegReady.add(command)
+    return true
   } catch {
-    ffmpegAvailable = false
+    return false
   }
-  return ffmpegAvailable
 }
 
 /** Download one URL into a byte buffer (no redirects, no cookie). */
 async function downloadBytes(url: string, signal?: AbortSignal): Promise<Uint8Array> {
-  const response = await fetch(url, { ...signal === undefined ? {} : { signal }, redirect: 'manual', headers: { 'user-agent': 'Mozilla/5.0' } })
+  const response = await fetch(url, { ...signal === undefined ? {} : { signal }, redirect: 'manual', headers: browserHeaders(BILIBILI_DEFAULT_USER_AGENT) })
   if (!response.ok) throw new Error('download failed (HTTP ' + String(response.status) + ')')
   return new Uint8Array(await response.arrayBuffer())
 }
 
 /** Extract evenly spaced frames with ffmpeg into the target directory, optionally bounded to [startSec, endSec]. */
 async function extractFrames(
+  ffmpeg: string,
   videoPath: string,
   outDir: string,
   duration: number,
@@ -232,7 +268,7 @@ async function extractFrames(
     '-frames:v', String(count),
     pattern,
   )
-  await runCommand('ffmpeg', ffArgs, signal)
+  await runCommand(ffmpeg, ffArgs, signal)
   const files = (await readdir(outDir)).filter(name => name.startsWith('frame-')).sort()
   return files.map(name => join(outDir, name))
 }
@@ -272,8 +308,9 @@ function framesContent(value: BilibiliFramesValue): ContentBlock[] {
  *   `llm` services plus the provider instance.
  * @param service - the provider instance the tool executes against.
  * @param timeoutMs - the cooperative tool-call budget (ms).
+ * @param options - ffmpeg resolution options for `extract` mode.
  */
-export function applyBilibiliFramesTool(ctx: Context, service: BilibiliProviderLike, timeoutMs: number): void {
+export function applyBilibiliFramesTool(ctx: Context, service: BilibiliProviderLike, timeoutMs: number, options: BilibiliFramesOptions = {}): void {
   ctx.tools.register(defineTool({
     name: 'bilibili_frames',
     description: 'Sample frames of one bilibili video (supports multi-part via page/cid) and return them as images so you can see the actual footage. Requires the current model to accept image input. auto mode uses the preview sprite (recommended); extract mode downloads a compact stream (480P, <=100MB guard) and extracts frames with ffmpeg, optionally within [startSec, endSec].',
@@ -281,7 +318,7 @@ export function applyBilibiliFramesTool(ctx: Context, service: BilibiliProviderL
       bvid: { type: 'string', required: true, description: 'The video BV id.' },
       page: { type: 'number', description: 'Optional 1-based part number for multi-part videos.' },
       cid: { type: 'number', description: 'Optional explicit cid (takes precedence over page).' },
-      mode: { type: 'string', enum: [...FRAME_MODES], description: 'auto (default): preview sprite, falling back to the cover. extract: download + ffmpeg frame extraction (requires ffmpeg on PATH).' },
+      mode: { type: 'string', enum: [...FRAME_MODES], description: 'auto (default): preview sprite, falling back to the cover. extract: download + ffmpeg frame extraction (ffmpeg from the ffmpegPath config, BILI_FFMPEG, or PATH).' },
       count: { type: 'number', description: 'Number of frames for extract mode (1-12, default 8).' },
       startSec: { type: 'number', description: 'Optional start timestamp in seconds for extract mode.' },
       endSec: { type: 'number', description: 'Optional end timestamp in seconds for extract mode.' },
@@ -355,8 +392,9 @@ export function applyBilibiliFramesTool(ctx: Context, service: BilibiliProviderL
         source = 'extract'
         const tmp = await mkdtemp(join(tmpdir(), 'dsh-bili-frames-'))
         try {
-          if (!await hasFfmpeg()) {
-            throw new Error('bilibili_frames: ffmpeg is not available on this host; use mode=auto (preview sprite) or install ffmpeg')
+          const ffmpeg = resolveFfmpegCommand(options, process.env)
+          if (!await hasFfmpeg(ffmpeg)) {
+            throw new Error('bilibili_frames: ffmpeg is not available (' + ffmpeg + '); set the plugin config ffmpegPath (or BILI_FFMPEG), use mode=auto (preview sprite), or install ffmpeg')
           }
           // Frames are scaled down to <=512px wide anyway, so request 480P (qn=32)
           // to save download time and bandwidth.
@@ -369,7 +407,7 @@ export function applyBilibiliFramesTool(ctx: Context, service: BilibiliProviderL
           }
           const videoPath = join(tmp, 'video.mp4')
           await writeFile(videoPath, await downloadBytes(play.url, exec.signal))
-          const frames = await extractFrames(videoPath, tmp, targetDuration, input.count, input.startSec, input.endSec, exec.signal)
+          const frames = await extractFrames(ffmpeg, videoPath, tmp, targetDuration, input.count, input.startSec, input.endSec, exec.signal)
           for (const framePath of frames) {
             const data = new Uint8Array(await readFile(framePath))
             const ref = await attachments.saveImage({ data, mediaType: 'image/png', name: input.bvid + '-' + framePath.split(/[\\/]/).pop() })

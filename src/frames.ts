@@ -4,44 +4,33 @@
  * instead of relying on subtitles alone.
  *
  * Two frame sources, tried in order by `auto` mode:
- * - the player API's preview sprite (`preview_pic`): one JPEG carrying a grid
- *   of sampled frames — zero download, zero host dependencies;
+ * - `/x/player/videoshot` preview sprite sheet(s): JPEG grid(s) of sampled
+ *   frames with frame timestamps — no ffmpeg or video stream download needed;
  * - the video cover image as a single-frame fallback.
  *
- * `extract` mode downloads the direct mp4 and runs ffmpeg to produce evenly
- * spaced PNG frames; the executable comes from the plugin config `ffmpegPath`,
- * then the BILI_FFMPEG environment variable, then PATH. It is capped by the
- * deployment's per-message image limits.
+ * `extract` mode streams a compact 480P mp4 to disk (enforcing a strict 100MB
+ * byte ceiling on the fly) and runs ffmpeg to extract evenly spaced PNG frames,
+ * optionally bounded to `[startSec, endSec]`.
  *
- * The tool strictly gates on the calling route's declared image input (the
- * same rule as `read_image`) and on the mounted attachments service.
+ * Optional peer packages (`@deepseek-ai/dsh-attachment`, `@deepseek-ai/dsh-llm`)
+ * are imported as types only at module load time (and dynamically inside
+ * `execute` when needed), so hosts without image attachments still load the
+ * remaining six tools cleanly.
  */
 
 import { spawn } from 'node:child_process'
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, open, readFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { AttachmentId } from '@deepseek-ai/dsh-attachment'
-import type { ImageAttachmentLimits, ImageAttachmentRef, ImageMediaType, SaveImageAttachment } from '@deepseek-ai/dsh-attachment'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import type { AttachmentId, ImageAttachmentLimits, ImageAttachmentRef, ImageMediaType, SaveImageAttachment } from '@deepseek-ai/dsh-attachment'
 import type { ContentBlock, LlmRuntime } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { GenericCallView, ToolExecution, ToolResult } from '@deepseek-ai/dsh-tools'
 import { resolveBvidInput } from './links.ts'
-import { browserHeaders, BILIBILI_DEFAULT_USER_AGENT } from './provider.ts'
+import { BILIBILI_DEFAULT_REQUEST_TIMEOUT_MS, BILIBILI_DEFAULT_USER_AGENT, browserHeaders } from './provider.ts'
 import type { BilibiliProviderLike } from './types.ts'
 
-/**
- * The message kind this package owns for the frames it injects.
- *
- * `MessageSourceMap` is merge-extensible: every producer declares its own
- * `kind` in its own module, and consumers fall through kinds they do not know.
- * Harness 0.1.7 removed the shared catch-all `plugin` kind this plugin used to
- * carry, so the deferred frames context now names itself instead. The
- * declaration merges on 0.1.6 too, where a private kind is equally valid, so a
- * single build serves both lines.
- */
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
     /** Real video frames a `bilibili_frames` call attached to its own turn. */
@@ -61,16 +50,12 @@ export interface BilibiliFramesOptions {
   ffmpegPath?: string
   /** Environment variable consulted when `ffmpegPath` is unset; defaults to BILI_FFMPEG. */
   ffmpegEnv?: string
+  /** Per-request stream download timeout (ms); defaults to 60_000. */
+  requestTimeoutMs?: number
 }
 
 /**
  * Resolve the ffmpeg executable the `extract` mode runs.
- *
- * A host whose ffmpeg is outside PATH (or whose process environment predates
- * the install) can name it here instead of changing PATH for the whole system.
- * @param options - the frames options from plugin config.
- * @param env - the environment to read (injected for tests).
- * @returns the configured path, else the environment override, else `ffmpeg`.
  */
 export function resolveFfmpegCommand(options: BilibiliFramesOptions = {}, env: Readonly<Record<string, string | undefined>> = process.env): string {
   const configured = options.ffmpegPath?.trim()
@@ -86,6 +71,9 @@ export const BILIBILI_FRAMES_MAX_COUNT = 12
 
 /** Upper bound on mp4 stream size downloaded by `extract` mode (100 MB). */
 export const BILIBILI_FRAMES_MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024
+
+/** Default download timeout for the mp4 video stream (ms). */
+export const BILIBILI_FRAMES_DOWNLOAD_TIMEOUT_MS = 60_000
 
 /** The modes `bilibili_frames` accepts. */
 export const FRAME_MODES = ['auto', 'extract'] as const
@@ -119,6 +107,8 @@ export interface BilibiliFramesValue {
     bvid: string
     title: string
     source: 'preview' | 'cover' | 'extract'
+    grid?: string
+    timeSpan?: string
   }
 }
 
@@ -131,8 +121,6 @@ interface AttachmentsLike {
 /**
  * Validate `bilibili_frames` arguments: a non-blank bvid, a known mode,
  * and a bounded integer frame count.
- * @param args - the schema-validated tool arguments.
- * @returns the accepted arguments with defaults filled.
  */
 export function parseFramesArgs(args: {
   bvid?: string
@@ -169,23 +157,16 @@ export function parseFramesArgs(args: {
   }
 }
 
-/** Map a raw image URL to a declared media type by extension; jpeg fallback. */
-function imageMediaTypeOf(url: string): ImageMediaType {
-  const lower = url.toLowerCase()
-  if (lower.endsWith('.png')) return 'image/png'
-  if (lower.endsWith('.webp')) return 'image/webp'
-  if (lower.endsWith('.gif')) return 'image/gif'
+/** Map a raw image URL (stripping query/hash) to a declared media type by extension; jpeg fallback. */
+export function imageMediaTypeOf(url: string): ImageMediaType {
+  const clean = (url.toLowerCase().split(/[?#]/)[0] ?? '')
+  if (clean.endsWith('.png')) return 'image/png'
+  if (clean.endsWith('.webp')) return 'image/webp'
+  if (clean.endsWith('.gif')) return 'image/gif'
   return 'image/jpeg'
 }
 
-/**
- * Enforce the strict image-capability gate for the calling route. Resolves
- * the session's latest routed provider/model (request header config, then
- * agent options) and requires the exact resolved route to declare `image`
- * input explicitly.
- * @param ctx - the plugin context used to resolve the optional `llm` service.
- * @param exec - the tool-execution context supplying the calling agent.
- */
+/** Enforce the strict image-capability gate for the calling route. */
 async function assertImageCapableRoute(ctx: Context, exec: ToolExecution): Promise<void> {
   const routed = exec.agent?.session.requestHeader()?.config
   const provider = routed?.provider ?? exec.agent?.options.provider
@@ -200,7 +181,7 @@ async function assertImageCapableRoute(ctx: Context, exec: ToolExecution): Promi
   }
 }
 
-/** Run one command to completion; resolves with stdout, rejects on non-zero exit. */
+/** Run one command to completion; keeps the tail of stderr so actual ffmpeg errors are preserved. */
 function runCommand(command: string, args: readonly string[], signal?: AbortSignal): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn(command, [...args], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -214,16 +195,12 @@ function runCommand(command: string, args: readonly string[], signal?: AbortSign
     child.on('close', (code) => {
       signal?.removeEventListener('abort', abort)
       if (code === 0) resolve(stdout)
-      else reject(new Error('command failed (' + String(code) + '): ' + stderr.slice(0, 300)))
+      else reject(new Error('command failed (' + String(code) + '): ' + stderr.trim().slice(-500)))
     })
   })
 }
 
-/**
- * Detect one ffmpeg executable. Only a successful probe is cached: an ffmpeg
- * installed after the first failure is picked up by the next call instead of
- * requiring a process restart.
- */
+/** Detect one ffmpeg executable. Only a successful probe is cached. */
 const ffmpegReady = new Set<string>()
 async function hasFfmpeg(command: string): Promise<boolean> {
   if (ffmpegReady.has(command)) return true
@@ -236,11 +213,68 @@ async function hasFfmpeg(command: string): Promise<boolean> {
   }
 }
 
-/** Download one URL into a byte buffer (no redirects, no cookie). */
-async function downloadBytes(url: string, signal?: AbortSignal): Promise<Uint8Array> {
-  const response = await fetch(url, { ...signal === undefined ? {} : { signal }, redirect: 'manual', headers: browserHeaders(BILIBILI_DEFAULT_USER_AGENT) })
-  if (!response.ok) throw new Error('download failed (HTTP ' + String(response.status) + ')')
-  return new Uint8Array(await response.arrayBuffer())
+/**
+ * Stream a video URL directly to disk with a per-request timeout and an
+ * enforced live byte ceiling so missing/zero API `size` metadata can never
+ * bypass the 100 MB guard or double memory usage.
+ */
+export async function downloadVideoToFile(
+  url: string,
+  destPath: string,
+  maxBytes: number,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<number> {
+  const signals: AbortSignal[] = []
+  if (signal !== undefined) signals.push(signal)
+  signals.push(AbortSignal.timeout(Math.max(timeoutMs, BILIBILI_DEFAULT_REQUEST_TIMEOUT_MS)))
+  const response = await fetch(url, {
+    signal: AbortSignal.any(signals),
+    redirect: 'manual',
+    headers: browserHeaders(BILIBILI_DEFAULT_USER_AGENT),
+  })
+  if (!response.ok) {
+    void response.body?.cancel()
+    throw new Error('download failed (HTTP ' + String(response.status) + ')')
+  }
+  const declaredLen = Number(response.headers.get('content-length'))
+  if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+    void response.body?.cancel()
+    throw new Error(
+      'bilibili_frames: video stream is ' + (declaredLen / 1024 / 1024).toFixed(1) +
+      ' MB, exceeding the ' + (maxBytes / 1024 / 1024).toFixed(1) + ' MB extract guard; use mode=auto or narrow [startSec, endSec]',
+    )
+  }
+  if (response.body === null) {
+    throw new Error('download failed: empty response body')
+  }
+  const fh = await open(destPath, 'w')
+  const reader = response.body.getReader()
+  let received = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (value === undefined) continue
+      received += value.byteLength
+      if (received > maxBytes) {
+        await reader.cancel().catch(() => undefined)
+        throw new Error(
+          'bilibili_frames: downloaded stream exceeded the ' + (maxBytes / 1024 / 1024).toFixed(1) +
+          ' MB extract guard; use mode=auto instead',
+        )
+      }
+      let offset = 0
+      while (offset < value.byteLength) {
+        const { bytesWritten } = await fh.write(value, offset, value.byteLength - offset)
+        if (bytesWritten <= 0) throw new Error('download failed: zero bytes written to disk')
+        offset += bytesWritten
+      }
+    }
+  } finally {
+    await fh.close().catch(() => undefined)
+  }
+  return received
 }
 
 /** Extract evenly spaced frames with ffmpeg into the target directory, optionally bounded to [startSec, endSec]. */
@@ -259,7 +293,7 @@ async function extractFrames(
   const span = Math.max(end - start, 1)
   const fps = Math.min(count / span, 60)
   const pattern = join(outDir, 'frame-%02d.png')
-  const ffArgs: string[] = ['-y']
+  const ffArgs: string[] = ['-hide_banner', '-loglevel', 'error', '-y']
   if (start > 0) ffArgs.push('-ss', String(start))
   ffArgs.push('-i', videoPath)
   if (endSec !== undefined && end > start) ffArgs.push('-t', String(end - start))
@@ -273,20 +307,30 @@ async function extractFrames(
   return files.map(name => join(outDir, name))
 }
 
+function summarizeTimestamps(timestamps: readonly number[] | undefined): string | undefined {
+  if (timestamps === undefined || timestamps.length === 0) return undefined
+  if (timestamps.length <= 16) return timestamps.map(t => String(Math.round(t)) + 's').join(', ')
+  const head = timestamps.slice(0, 8).map(t => String(Math.round(t)) + 's').join(', ')
+  const tail = timestamps.slice(-4).map(t => String(Math.round(t)) + 's').join(', ')
+  return String(timestamps.length) + ' sampled frames (' + head + ', ..., ' + tail + ')'
+}
+
 /** Content blocks for one frames outcome: a text envelope plus every image. */
 function framesContent(value: BilibiliFramesValue): ContentBlock[] {
-  const envelope = [
+  const envelopeLines = [
     '<bvid>' + value.meta.bvid + '</bvid>',
     '<title>' + value.meta.title + '</title>',
     '<source>' + value.meta.source + '</source>',
     '<frames>' + String(value.images.length) + '</frames>',
-  ].join('\n')
-  const blocks: ContentBlock[] = [{ type: 'text', text: envelope }]
+  ]
+  if (value.meta.grid !== undefined) envelopeLines.push('<grid>' + value.meta.grid + '</grid>')
+  if (value.meta.timeSpan !== undefined) envelopeLines.push('<timestamps>' + value.meta.timeSpan + '</timestamps>')
+  const blocks: ContentBlock[] = [{ type: 'text', text: envelopeLines.join('\n') }]
   for (const image of value.images) {
     blocks.push({
       type: 'image',
       attachment: {
-        attachmentId: AttachmentId(image.attachmentId),
+        attachmentId: image.attachmentId as AttachmentId,
         mediaType: image.mediaType,
         bytes: image.bytes,
         width: image.width,
@@ -299,26 +343,19 @@ function framesContent(value: BilibiliFramesValue): ContentBlock[] {
 }
 
 /**
- * Register the `bilibili_frames` tool. The composing plugin owns the
- * attachments gate: `src/index.ts` calls this inside
- * `ctx.inject(['attachments'], …)` so the tool exists only while a durable
- * store is mounted. Execution still re-checks the attachments service for
- * direct callers and gates on the calling route's declared image input.
- * @param ctx - the registration scope; execution uses the `attachments` and
- *   `llm` services plus the provider instance.
- * @param service - the provider instance the tool executes against.
- * @param timeoutMs - the cooperative tool-call budget (ms).
- * @param options - ffmpeg resolution options for `extract` mode.
+ * Register the `bilibili_frames` tool directly on the plugin's own fiber so
+ * host-domain mounts reach agent scopes; execution checks `ctx.get('attachments')`
+ * and gates on the calling route's declared image input.
  */
 export function applyBilibiliFramesTool(ctx: Context, service: BilibiliProviderLike, timeoutMs: number, options: BilibiliFramesOptions = {}): void {
   ctx.tools.register(defineTool({
     name: 'bilibili_frames',
-    description: 'Sample frames of one bilibili video (supports multi-part via page/cid) and return them as images so you can see the actual footage. Requires the current model to accept image input. auto mode uses the preview sprite (recommended); extract mode downloads a compact stream (480P, <=100MB guard) and extracts frames with ffmpeg, optionally within [startSec, endSec].',
+    description: 'Sample frames of one bilibili video (supports multi-part via page/cid) and return them as images so you can see the actual footage. Requires the current model to accept image input. auto mode fetches the /x/player/videoshot preview sprite grid with timestamps (falling back to the cover); extract mode downloads a compact 480P stream (<=100MB guard) and extracts frames with ffmpeg, optionally within [startSec, endSec].',
     parameters: {
-      bvid: { type: 'string', required: true, description: 'The video BV id.' },
+      bvid: { type: 'string', required: true, description: 'The video BV/av id or share link.' },
       page: { type: 'number', description: 'Optional 1-based part number for multi-part videos.' },
       cid: { type: 'number', description: 'Optional explicit cid (takes precedence over page).' },
-      mode: { type: 'string', enum: [...FRAME_MODES], description: 'auto (default): preview sprite, falling back to the cover. extract: download + ffmpeg frame extraction (ffmpeg from the ffmpegPath config, BILI_FFMPEG, or PATH).' },
+      mode: { type: 'string', enum: [...FRAME_MODES], description: 'auto (default): videoshot preview sprite grid, falling back to cover. extract: download + ffmpeg frame extraction (ffmpeg from ffmpegPath, BILI_FFMPEG, or PATH).' },
       count: { type: 'number', description: 'Number of frames for extract mode (1-12, default 8).' },
       startSec: { type: 'number', description: 'Optional start timestamp in seconds for extract mode.' },
       endSec: { type: 'number', description: 'Optional end timestamp in seconds for extract mode.' },
@@ -334,9 +371,6 @@ export function applyBilibiliFramesTool(ctx: Context, service: BilibiliProviderL
             items: {
               type: 'object',
               additionalProperties: false,
-              // 0.1.7 的值 schema DSL 不允许对象项自带 `required`(报
-              // "schema.properties.images.items.required is not supported"):
-              // 必填性只能由各属性自己的 `required: true` 表达,下面每个属性都写了。
               properties: {
                 attachmentId: { type: 'string', required: true },
                 mediaType: { type: 'string', enum: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'], required: true },
@@ -355,14 +389,14 @@ export function applyBilibiliFramesTool(ctx: Context, service: BilibiliProviderL
               bvid: { type: 'string', required: true },
               title: { type: 'string', required: true },
               source: { type: 'string', enum: ['preview', 'cover', 'extract'], required: true },
+              grid: { type: 'string' },
+              timeSpan: { type: 'string' },
             },
           },
         },
       },
       render: (_args: BilibiliFramesArgs, value: BilibiliFramesValue) => framesContent(value),
     },
-    // Content-addressed attachment writes are idempotent, so concurrent
-    // calls cannot conflict.
     isConcurrencySafe: () => true,
     timeoutMs,
     async execute(args, exec) {
@@ -388,7 +422,15 @@ export function applyBilibiliFramesTool(ctx: Context, service: BilibiliProviderL
       }
       const committed: ImageAttachmentRef[] = []
       let source: BilibiliFramesValue['meta']['source'] = 'cover'
+      let gridMeta: string | undefined
+      let timeSpanMeta: string | undefined
       if (input.mode === 'extract') {
+        if (targetDuration > 0 && input.startSec !== undefined && input.startSec >= targetDuration) {
+          throw new Error(
+            'bilibili_frames: startSec (' + String(input.startSec) +
+            's) must be less than the video part duration (' + String(targetDuration) + 's)',
+          )
+        }
         source = 'extract'
         const tmp = await mkdtemp(join(tmpdir(), 'dsh-bili-frames-'))
         try {
@@ -396,8 +438,6 @@ export function applyBilibiliFramesTool(ctx: Context, service: BilibiliProviderL
           if (!await hasFfmpeg(ffmpeg)) {
             throw new Error('bilibili_frames: ffmpeg is not available (' + ffmpeg + '); set the plugin config ffmpegPath (or BILI_FFMPEG), use mode=auto (preview sprite), or install ffmpeg')
           }
-          // Frames are scaled down to <=512px wide anyway, so request 480P (qn=32)
-          // to save download time and bandwidth.
           const play = await service.playurl({ bvid: input.bvid, cid: targetCid, qn: 32 }, exec.signal)
           if (play.size > BILIBILI_FRAMES_MAX_DOWNLOAD_BYTES) {
             throw new Error(
@@ -406,7 +446,8 @@ export function applyBilibiliFramesTool(ctx: Context, service: BilibiliProviderL
             )
           }
           const videoPath = join(tmp, 'video.mp4')
-          await writeFile(videoPath, await downloadBytes(play.url, exec.signal))
+          const dlTimeout = options.requestTimeoutMs ?? BILIBILI_FRAMES_DOWNLOAD_TIMEOUT_MS
+          await downloadVideoToFile(play.url, videoPath, BILIBILI_FRAMES_MAX_DOWNLOAD_BYTES, dlTimeout, exec.signal)
           const frames = await extractFrames(ffmpeg, videoPath, tmp, targetDuration, input.count, input.startSec, input.endSec, exec.signal)
           for (const framePath of frames) {
             const data = new Uint8Array(await readFile(framePath))
@@ -420,15 +461,38 @@ export function applyBilibiliFramesTool(ctx: Context, service: BilibiliProviderL
         if (committed.length === 0) throw new Error('bilibili_frames: frame extraction produced no images')
       } else {
         const info = await service.playerInfo({ bvid: input.bvid, cid: targetCid }, exec.signal)
-        const candidate = info.previewPic ?? detail.coverUrl
-        source = info.previewPic === undefined ? 'cover' : 'preview'
-        const mediaType = imageMediaTypeOf(candidate)
-        if (!attachments.imageLimits.mediaTypes.includes(mediaType)) {
-          throw new Error('bilibili_frames: image type ' + mediaType + ' is not accepted by this deployment')
+        const sprites = info.spriteUrls !== undefined && info.spriteUrls.length > 0
+          ? info.spriteUrls
+          : (info.previewPic !== undefined ? [info.previewPic] : [])
+        if (sprites.length > 0) {
+          source = 'preview'
+          if (info.gridX !== undefined && info.gridY !== undefined) {
+            gridMeta = String(info.gridX) + 'x' + String(info.gridY)
+          }
+          timeSpanMeta = summarizeTimestamps(info.timestamps)
+          const cap = Math.min(sprites.length, attachments.imageLimits.maxImagesPerMessage, 4)
+          for (let i = 0; i < cap; i++) {
+            const url = sprites[i]!
+            const mediaType = imageMediaTypeOf(url)
+            if (!attachments.imageLimits.mediaTypes.includes(mediaType)) {
+              throw new Error('bilibili_frames: image type ' + mediaType + ' is not accepted by this deployment')
+            }
+            const data = await service.fetchBytes(url, exec.signal)
+            const suffix = cap > 1 ? '-sprite-' + String(i + 1) : '-preview'
+            const ref = await attachments.saveImage({ data, mediaType, name: input.bvid + suffix })
+            committed.push(ref)
+          }
+        } else {
+          source = 'cover'
+          const candidate = detail.coverUrl
+          const mediaType = imageMediaTypeOf(candidate)
+          if (!attachments.imageLimits.mediaTypes.includes(mediaType)) {
+            throw new Error('bilibili_frames: image type ' + mediaType + ' is not accepted by this deployment')
+          }
+          const data = await service.fetchBytes(candidate, exec.signal)
+          const ref = await attachments.saveImage({ data, mediaType, name: input.bvid + '-cover' })
+          committed.push(ref)
         }
-        const data = await service.fetchBytes(candidate, exec.signal)
-        const ref = await attachments.saveImage({ data, mediaType, name: input.bvid + '-preview' })
-        committed.push(ref)
       }
       const value: BilibiliFramesValue = {
         images: committed.map(ref => ({
@@ -439,9 +503,16 @@ export function applyBilibiliFramesTool(ctx: Context, service: BilibiliProviderL
           height: ref.height,
           ...ref.name === undefined ? {} : { name: ref.name },
         })),
-        meta: { bvid: input.bvid, title: detail.title, source },
+        meta: {
+          bvid: input.bvid,
+          title: detail.title,
+          source,
+          ...(gridMeta === undefined ? {} : { grid: gridMeta }),
+          ...(timeSpanMeta === undefined ? {} : { timeSpan: timeSpanMeta }),
+        },
       }
       if (exec.parent !== undefined) {
+        const { createUserMessage } = await import('@deepseek-ai/dsh-llm')
         exec.deferContext(createUserMessage({
           content: framesContent(value),
           source: { kind: 'bilibili-frames' },
@@ -449,7 +520,6 @@ export function applyBilibiliFramesTool(ctx: Context, service: BilibiliProviderL
       }
       return value
     },
-    // Pure display: a generic card titled by the video id.
     presentCall(args: BilibiliFramesArgs): GenericCallView {
       return { card: 'generic', title: 'bilibili_frames ' + args.bvid, kind: 'read' }
     },

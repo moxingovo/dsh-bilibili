@@ -1,23 +1,17 @@
 /**
- * Accept the link shapes Bilibili actually shares: a bare BV id, a full
- * watch URL, an app share text, or a b23.tv short link (the Bilibili mobile
- * app's default share form). Short links are expanded with a single manual
- * redirect so no external page is fetched beyond the Location header.
+ * Accept the link shapes Bilibili actually shares: a bare BV id, an av<aid>
+ * id, a full watch URL, an app share text, or a b23.tv / bili2233.cn short
+ * link. Short links are expanded with bounded manual redirects confined to
+ * official Bilibili domains.
  */
-/**
- * Extract a BV id from arbitrary share text.
- * @param text - raw tool input (BV, URL, share caption).
- * @returns the BV id when one appears verbatim.
- */
+/** Deterministically convert a numeric aid (av number) into its canonical BV1... id. */
+export declare function avToBv(aid: number | bigint): string;
+/** Extract a BV id from arbitrary share text, or convert an av<id> when present. */
 export declare function extractBvid(text: string): string | undefined;
 /**
- * Resolve any accepted video reference to a BV id.
+ * Resolve any accepted video reference to a canonical BV id.
  *
- * Accepted: `BV...`, `https://www.bilibili.com/video/BV...`, share text
- * containing either, `https://b23.tv/<code>`, or a bare `b23.tv/<code>`.
- * @param input - the raw tool argument.
- * @param signal - caller cancellation for the short-link probe.
- * @returns the canonical BV id.
- * @throws BilibiliError BILIBILI_BAD_REQUEST when nothing resolves.
+ * Accepted: `BV...`, `av<digits>`, `https://www.bilibili.com/video/BV...|av...`,
+ * share text containing any of them, or `b23.tv/<code>` / `bili2233.cn/<code>`.
  */
 export declare function resolveBvidInput(input: string, signal?: AbortSignal): Promise<string>;

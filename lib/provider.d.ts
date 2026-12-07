@@ -39,6 +39,19 @@ export declare const BILIBILI_SEARCH_MAX_PAGE_SIZE = 50;
 export declare const BILIBILI_DEFAULT_SUBTITLE_LANGUAGE = "zh-CN";
 /** Homepage URL whose Set-Cookie supplies the anonymous buvid3 bootstrap. */
 export declare const BILIBILI_COOKIE_BOOTSTRAP_URL = "https://www.bilibili.com/";
+/** Maximum 6-minute danmaku protobuf segments fetched per video part (180 minutes). */
+export declare const BILIBILI_DANMAKU_MAX_SEGMENTS = 30;
+/** Bounded concurrency when fetching danmaku protobuf segments. */
+export declare const BILIBILI_DANMAKU_CONCURRENCY = 5;
+/** In-memory TTL for cached per-cid danmaku datasets so offset pagination is instant. */
+export declare const BILIBILI_DANMAKU_CACHE_TTL_MS: number;
+/**
+ * Join baseUrl and an API path while preserving any reverse-proxy path prefix
+ * (e.g. `https://proxy.example/bili` + `/x/web-interface/view`).
+ * For WBI-signed requests (`w_rid` present), spaces are encoded as `%20` via
+ * `encodeURIComponent` so the wire query matches the signature byte-for-byte.
+ */
+export declare function buildApiUrl(baseUrl: string, path: string, params: Readonly<Record<string, string | number>>): URL;
 /** Options for one provider instance; the plugin resolves the cookie. */
 export interface BilibiliOfficialProviderOptions {
     /** API base URL; defaults to BILIBILI_DEFAULT_BASE_URL. */
@@ -69,6 +82,9 @@ export interface BilibiliOfficialProviderOptions {
 export declare class BilibiliOfficialProvider {
     readonly id = "bilibili-official";
     private wbiKeyPair;
+    private wbiKeyPromise;
+    private bootstrapPromise;
+    private readonly danmakuCache;
     private readonly anonymousCookies;
     private readonly options;
     constructor(options?: BilibiliOfficialProviderOptions);
@@ -89,14 +105,18 @@ export declare class BilibiliOfficialProvider {
         readonly page?: number;
         readonly qn?: number;
     }, signal?: AbortSignal): Promise<BilibiliPlayUrlResult>;
-    /** Fetch player endpoint metadata (preview sprite) for one video page. */
+    /**
+     * Fetch preview sprite sheet metadata from `/x/player/videoshot`.
+     * Falls back to an empty object (so callers use the cover image) when a
+     * video has no generated videoshot sprite.
+     */
     playerInfo(request: {
         readonly bvid: string;
         readonly cid: number;
     }, signal?: AbortSignal): Promise<BilibiliPlayerInfo>;
     /** Fetch raw bytes from an image CDN (sprite/cover); no cookie leaves the API host. */
     fetchBytes(url: string, signal?: AbortSignal): Promise<Uint8Array>;
-    /** WBI-signed player metadata for one video page (shared by subtitles and frames). */
+    /** WBI-signed player metadata for one video page (used for subtitle tracks). */
     private playerData;
     /**
      * Fetch one video subtitle transcript: view for the default cid,
@@ -141,6 +161,8 @@ export declare class BilibiliOfficialProvider {
     private resolveAid;
     /** Fetch one text body (danmaku XML) from the API host, preserving cookies. */
     private fetchText;
+    /** Sign parameters with WBI keys and automatically refresh keys once on -352 risk-control rejection. */
+    private requestWbiJson;
     /**
      * One GET against the API host, returning the envelope data on code 0.
      * Refuses any redirect (credential-bearing requests must never follow one)
@@ -149,7 +171,7 @@ export declare class BilibiliOfficialProvider {
     private requestJson;
     /** Fetch one binary body (danmaku protobuf) from the API host. */
     private fetchBinary;
-    /** Resolve the WBI key pair, reusing a fresh cached pair. */
+    /** Resolve the WBI key pair, reusing a fresh cached pair and coalescing concurrent nav requests. */
     private resolveWbiKeys;
     /**
      * Fetch one subtitle track JSON cue file from its CDN host. Deliberately
@@ -158,10 +180,7 @@ export declare class BilibiliOfficialProvider {
     private fetchSubtitleCues;
     /**
      * Bootstrap the anonymous buvid3 cookie from the homepage once per
-     * instance, before the risk-controlled search endpoint runs. A failed
-     * bootstrap is deliberately swallowed: the search still proceeds and any
-     * risk control surfaces as its own structured error.
-     * @param signal - caller cancellation for the bootstrap request.
+     * instance (coalesced across concurrent callers).
      */
     private ensureAnonymousCookies;
     /** Merge every Set-Cookie line of one response into the anonymous jar. */
@@ -213,7 +232,9 @@ export declare function mapVideoData(data: unknown, bvid: string): BilibiliVideo
  */
 /** Map a playurl payload into the normalized direct-URL result. */
 export declare function mapPlayUrlData(data: unknown, bvid: string, cid: number): BilibiliPlayUrlResult;
-/** Extract the preview sprite URL from a player payload; undefined when absent. */
+/** Map `/x/player/videoshot` payload into sprite URLs, grid dimensions, and frame timestamps. */
+export declare function mapVideoshotData(data: unknown): BilibiliPlayerInfo;
+/** Extract the first preview sprite URL from a videoshot or legacy player payload; undefined when absent. */
 export declare function previewPicOf(data: unknown): string | undefined;
 export declare function subtitleTracks(data: unknown): BilibiliSubtitleTrack[];
 /**
@@ -253,15 +274,12 @@ export declare function parseDanmakuSegment(bytes: Uint8Array): BilibiliDanmakuE
 /** Map one reply row into the narrow reply shape. */
 export declare function mapCommentReply(row: Record<string, unknown>): BilibiliCommentReply;
 /** Map one top-level reply row into the comment shape. */
-export declare function mapComment(row: Record<string, unknown>): BilibiliComment;
+export declare function mapComment(row: Record<string, unknown>, pinned?: boolean): BilibiliComment;
 /**
- * Map the WBI main endpoint payload into one cursor page.
- * @param data - the envelope data payload.
- * @param bvid - the requested bvid (empty when the caller passed an oid).
- * @param aid - the numeric oid used.
- * @returns the normalized page.
+ * Map the WBI main endpoint payload into one cursor page, prepending pinned
+ * comments (`top_replies` / `top.upper`) on the initial page without duplicates.
  */
-export declare function mapCommentsData(data: unknown, bvid: string, aid: number): BilibiliCommentsResult;
+export declare function mapCommentsData(data: unknown, bvid: string, aid: number, includePinned?: boolean): BilibiliCommentsResult;
 /**
  * Map the reply/reply endpoint payload into one reply page.
  * @param data - the envelope data payload.

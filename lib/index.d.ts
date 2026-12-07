@@ -9,14 +9,15 @@
  */
 import type { Context } from '@deepseek-ai/cordis';
 import z from '@deepseek-ai/schemastery';
-export { BilibiliOfficialProvider, BILIBILI_BROWSER_HEADERS, BILIBILI_DEFAULT_BASE_URL, BILIBILI_DEFAULT_REQUEST_TIMEOUT_MS, BILIBILI_DEFAULT_SUBTITLE_LANGUAGE, BILIBILI_DEFAULT_USER_AGENT, browserHeaders, BILIBILI_PROVIDER_ID, BILIBILI_SEARCH_MAX_PAGE_SIZE, BILIBILI_WBI_KEY_TTL_MS, BILIBILI_COOKIE_BOOTSTRAP_URL, mapSearchData, mapVideoData, subtitleTracks, selectSubtitleTrack, parseSubtitleCues } from './provider.ts';
+export { BilibiliOfficialProvider, BILIBILI_BROWSER_HEADERS, BILIBILI_COOKIE_BOOTSTRAP_URL, BILIBILI_DANMAKU_CACHE_TTL_MS, BILIBILI_DANMAKU_CONCURRENCY, BILIBILI_DANMAKU_MAX_SEGMENTS, BILIBILI_DEFAULT_BASE_URL, BILIBILI_DEFAULT_REQUEST_TIMEOUT_MS, BILIBILI_DEFAULT_SUBTITLE_LANGUAGE, BILIBILI_DEFAULT_USER_AGENT, BILIBILI_PROVIDER_ID, BILIBILI_SEARCH_MAX_PAGE_SIZE, BILIBILI_WBI_KEY_TTL_MS, browserHeaders, buildApiUrl, mapSearchData, mapVideoData, mapVideoshotData, parseSubtitleCues, previewPicOf, selectSubtitleTrack, subtitleTracks } from './provider.ts';
+export { avToBv, extractBvid, resolveBvidInput } from './links.ts';
 export type { BilibiliOfficialProviderOptions } from './provider.ts';
 export { BilibiliError } from './types.ts';
 export type { BilibiliComment, BilibiliCommentRepliesResult, BilibiliCommentReply, BilibiliCommentsResult, BilibiliDanmakuEntry, BilibiliDanmakuResult, BilibiliProviderLike, BilibiliSearchOrder, BilibiliSearchRequest, BilibiliSearchResult, BilibiliSubtitleCue, BilibiliSubtitleTrack, BilibiliSubtitlesResult, BilibiliVideoDetail, BilibiliVideoPage, BilibiliVideoSummary, } from './types.ts';
 export { BILIBILI_SEARCH_DEFAULT_PAGE_SIZE, BILIBILI_SUBTITLES_MAX_CHARS, BVID_PATTERN, PLAYURL_QUALITIES, applyBilibiliSearchTool, applyBilibiliVideoTool, applyBilibiliSubtitleTool, applyBilibiliPlayUrlTool, boundTranscript, formatPlayUrlOutput, formatSearchOutput, formatSubtitleOutput, formatVideoOutput, parsePlayUrlArgs, parseSearchArgs, parseSubtitleArgs, parseVideoArgs, presentSearchCall, presentSearchResult, presentSubtitleCall, presentSubtitleResult, presentVideoCall, presentVideoResult, subtitleOutput, } from './tools.ts';
 export type { BilibiliPlayUrlArgs, BilibiliSearchArgs, BilibiliSubtitleOutput } from './tools.ts';
 export { MIXIN_KEY_ENC_TAB, mixinKey, wbiSign } from './wbi.ts';
-export { BILIBILI_FRAMES_DEFAULT_COUNT, BILIBILI_FRAMES_MAX_COUNT, DEFAULT_FFMPEG_ENV, FRAME_MODES, applyBilibiliFramesTool, parseFramesArgs, resolveFfmpegCommand, } from './frames.ts';
+export { BILIBILI_FRAMES_DEFAULT_COUNT, BILIBILI_FRAMES_DOWNLOAD_TIMEOUT_MS, BILIBILI_FRAMES_MAX_COUNT, BILIBILI_FRAMES_MAX_DOWNLOAD_BYTES, DEFAULT_FFMPEG_ENV, FRAME_MODES, applyBilibiliFramesTool, downloadVideoToFile, imageMediaTypeOf, parseFramesArgs, resolveFfmpegCommand, } from './frames.ts';
 export type { BilibiliFrameImage, BilibiliFrameMode, BilibiliFramesArgs, BilibiliFramesOptions, BilibiliFramesValue } from './frames.ts';
 export { BILIBILI_COMMENTS_MAX_CHARS, BILIBILI_DANMAKU_DEFAULT_LIMIT, BILIBILI_DANMAKU_MAX_CHARS, BILIBILI_DANMAKU_MAX_LIMIT, DANMAKU_MODES, applyBilibiliCommentsTool, applyBilibiliDanmakuTool, commentsValue, danmakuValue, parseCommentsArgs, parseDanmakuArgs, } from './social.ts';
 export type { BilibiliCommentsArgs, BilibiliDanmakuArgs, BilibiliDanmakuValue } from './social.ts';
@@ -27,6 +28,8 @@ export declare const name = "dsh-plugin-bilibili";
 export declare const inject: string[];
 /** Default cooperative tool-call timeout budget (ms). */
 export declare const DEFAULT_BILIBILI_TOOL_TIMEOUT_MS = 30000;
+/** Default cooperative timeout budget (ms) for `bilibili_frames` (covers stream download + ffmpeg). */
+export declare const DEFAULT_BILIBILI_FRAMES_TIMEOUT_MS = 180000;
 /** Environment variable naming the optional Bilibili session cookie. */
 export declare const DEFAULT_COOKIE_ENV = "BILIBILI_SESSDATA";
 /** Plugin config; every field is optional with env and constant defaults. */
@@ -55,16 +58,14 @@ export interface Config {
     searchMaxPageSize?: number;
     /** Transcript character cap for bilibili_subtitles. */
     subtitleMaxChars?: number;
-    /** Cooperative timeout budget (ms) for each tool. */
+    /** Cooperative timeout budget (ms) for standard JSON tools. */
     timeoutMs?: number;
+    /** Cooperative timeout budget (ms) for bilibili_frames (default 180_000). */
+    framesTimeoutMs?: number;
 }
 export declare const Config: z<Config>;
 /**
- * Register the Bilibili provider and all three tools. The provider reads
- * the cookie from process.env[cookieEnv]; tool registrations are
- * effect-scoped, so they unregister with the plugin fiber.
- * @param ctx - context whose tools and systemPrompt registries receive the
- *   registrations.
- * @param config - schemastery-defaulted plugin config.
+ * Register the Bilibili provider and all seven tools. Tool registrations are
+ * effect-scoped on the plugin's own fiber, so they unregister cleanly with it.
  */
 export declare function apply(ctx: Context, config: Config): void;

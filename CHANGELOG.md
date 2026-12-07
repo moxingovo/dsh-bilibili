@@ -5,6 +5,28 @@ GitHub Release 正文。因此**第一个 `## ` 小节必须正好等于 `packag
 (例如 `## 0.2.3`),并且这一节要自带完整叙述 —— 正文会一直取到下一个 `## ` 为止；
 这段说明本身不能放在两个版本小节之间,否则会被当作正文一起发出去。
 
+## 0.4.3
+
+(2026-12-07) **修复 `bilibili_frames` 真实雪碧图、弹幕/评论截断丢数据与可选依赖加载崩溃，全面增强性能、风控恢复与链接兼容**。
+
+### 核心修复（P0）
+
+- **`bilibili_frames` `auto` 模式接入真实 `/x/player/videoshot` 雪碧图**：替换原先不存在 `preview_pic` 字段的 `/x/player/wbi/v2`，返回真实预览帧网格与采样秒数时间戳摘要（无雪碧图时优雅回退视频封面）。
+- **修复 `bilibili_danmaku` 超字符上限时静默丢数据与翻页偏移错误**：`hasMore`、`showing` 计数与下一页建议 `offset` 改按实际渲染行数计算，确保 60,000 字符截断后翻页无缝衔接、不漏一行。
+- **可选 peer 依赖按需动态导入**：`@deepseek-ai/dsh-attachment` 与 `@deepseek-ai/dsh-llm` 在模块顶层仅做 `import type`（运行时按需动态 `import()`），在未安装可选依赖的精简宿主上其余 6 个纯文本工具仍可正常加载运行。
+
+### 健壮性与性能优化（P1 / P2）
+
+- **`bilibili_frames` 抽帧加固**：新增独立 `framesTimeoutMs` 配置（默认 `180000` ms）；视频下载改为流式写盘并实时强制执行 100MB 字节上限与单请求超时；下载前校验 `startSec < duration`；`ffmpeg` 启用 `-hide_banner -loglevel error` 并截取尾部真实错误日志；图片扩展名识别自动剥离 URL 查询串。
+- **弹幕并发与短时缓存**：6 分钟 protobuf 分段改为 5 路受控并发拉取，并按 `cid` 提供 5 分钟 LRU 内存缓存（`offset` 翻页毫秒级返回）；超 180 分钟（30 段）或部分分段失败时在头部显式提示。
+- **评论置顶合并与超长截断保护**：首页自动置顶合并 UP 主置顶评论（`top_replies` / `top.upper`）并去重标注 `[pinned]`；单条超长评论原地安全截断而不再静默跳过。
+- **WBI `-352` 自动刷新重试与并发去重**：将 `-352` 归入 `BILIBILI_RISK_CONTROL`，WBI 接口遇 `-352` 自动清空并重拉密钥重试一次；`resolveWbiKeys` 与 `ensureAnonymousCookies` 合并并发请求，且在 `player` / `comments` / `videoshot` 前统一预热匿名 `buvid3`。
+- **更多实用增强**：`bvid` 参数新增支持 `av<数字>` 号与 `bili2233.cn` 短链；`bilibili_subtitles` 新增 `offset` 参数支持超长文稿分段续读；`bilibili_playurl` 补充 `Referer` 与有效期说明；`buildApiUrl` 完整保留反代 `baseUrl` 路径前缀；搜索标题解码 HTML 实体；瞬时网络断连自动重试一次。
+
+### 验证
+
+- `npm run typecheck`、`npm run build`、`npm test` 及无可选依赖隔离加载测试全部通过。
+
 ## 0.4.2
 
 (2026-12-06) **WBI 签名一致性修复、短链安全加固、图片/弹幕健壮性优化与技能文档对齐**。

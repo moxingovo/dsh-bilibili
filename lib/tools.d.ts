@@ -130,6 +130,7 @@ export interface BilibiliSubtitleOutput {
     trackCount: number;
     cueCount: number;
     truncated: boolean;
+    nextOffset?: number;
     transcript: string;
 }
 /**
@@ -143,35 +144,29 @@ export declare function parseSubtitleArgs(args: {
     page?: number;
     language?: string;
     includeTimestamps?: boolean;
+    offset?: number;
 }): {
     bvid: string;
     cid?: number;
     page?: number;
     language?: string;
     includeTimestamps?: boolean;
+    offset?: number;
 };
 /**
- * Bound the transcript at the value level, marking any cut.
- * @param transcript - the merged cue text.
- * @param maxChars - the inclusive character cap.
- * @returns the kept prefix and whether it was cut.
+ * Bound the transcript at the value level without splitting UTF-16 surrogate pairs.
  */
 export declare function boundTranscript(transcript: string, maxChars: number): {
     transcript: string;
     truncated: boolean;
 };
 /**
- * Project one provider result into the bounded output value.
- * @param result - the provider subtitles outcome.
- * @param maxChars - the transcript character cap.
- * @param includeTimestamps - prefix each cue line with [mm:ss] when true.
- * @returns the bounded output value.
+ * Project one provider result into the bounded output value, supporting
+ * character `offset` continuation for multi-hour transcripts.
  */
-export declare function subtitleOutput(result: BilibiliSubtitlesResult, maxChars: number, includeTimestamps?: boolean): BilibiliSubtitleOutput;
+export declare function subtitleOutput(result: BilibiliSubtitlesResult, maxChars: number, includeTimestamps?: boolean, offset?: number): BilibiliSubtitleOutput;
 /**
  * Format the bounded output as the model-facing text block.
- * @param output - the bounded output value.
- * @returns a header plus the transcript, with a truncation notice.
  */
 export declare function formatSubtitleOutput(output: BilibiliSubtitleOutput): string;
 /**

@@ -72,8 +72,9 @@ BILIBILI_SESSDATA=<你的裸 token>
 | `requestTimeoutMs` | `30000` | 单请求超时，毫秒。 |
 | `subtitleLanguage` | `zh-CN` | 首选字幕语言标签；精确匹配优先，否则取第一条轨。 |
 | `searchMaxPageSize` | `20` | `bilibili_search` 页大小上限。 |
-| `subtitleMaxChars` | `80000` | `bilibili_subtitles` 文稿字符上限，值层截断并带 `truncated` 标记。 |
-| `timeoutMs` | `30000` | 工具协作超时预算。 |
+| `subtitleMaxChars` | `80000` | `bilibili_subtitles` 文稿字符上限，支持 `offset` 分段续读。 |
+| `timeoutMs` | `30000` | 常规 JSON 工具协作超时预算，毫秒。 |
+| `framesTimeoutMs` | `180000` | `bilibili_frames` 协作超时预算（覆盖视频流下载与 ffmpeg 抽帧），毫秒。 |
 
 可在 `profiles/web/cordis.patch.yml` 中覆盖任意字段 —— 按行后层覆盖前层：
 

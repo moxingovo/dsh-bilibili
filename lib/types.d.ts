@@ -159,10 +159,18 @@ export interface BilibiliPlayUrlResult {
     /** Encoded file size in bytes. */
     readonly size: number;
 }
-/** Player endpoint metadata relevant to frame viewing. */
+/** Player / videoshot metadata relevant to frame viewing. */
 export interface BilibiliPlayerInfo {
-    /** Preview sprite URL (a grid of sampled frames); absent when none is exposed. */
+    /** First preview sprite URL (a grid of sampled frames); absent when none is exposed. */
     readonly previewPic?: string;
+    /** All preview sprite sheet URLs returned by /x/player/videoshot. */
+    readonly spriteUrls?: readonly string[];
+    /** Columns per sprite sheet (img_x_len, typically 10). */
+    readonly gridX?: number;
+    /** Rows per sprite sheet (img_y_len, typically 10). */
+    readonly gridY?: number;
+    /** Sampled frame timestamps in seconds across the sprite sheets. */
+    readonly timestamps?: readonly number[];
 }
 /** One parsed danmaku line (the XML list endpoint row). */
 export interface BilibiliDanmakuEntry {
@@ -187,6 +195,10 @@ export interface BilibiliDanmakuResult {
     readonly title: string;
     /** Parsed entries, ordered by time ascending. */
     readonly entries: readonly BilibiliDanmakuEntry[];
+    /** True when one or more 6-minute protobuf segments failed to load. */
+    readonly incomplete?: boolean;
+    /** Seconds ceiling when a >180m video exceeded the 30-segment fetch cap. */
+    readonly cappedAtSec?: number;
 }
 /** One reply preview attached to a top-level comment. */
 export interface BilibiliCommentReply {
@@ -219,6 +231,8 @@ export interface BilibiliComment {
     readonly createdAt: number;
     /** Preview replies carried by the list endpoint. */
     readonly replies: readonly BilibiliCommentReply[];
+    /** True when the comment is pinned by the uploader (top_replies / top.upper). */
+    readonly pinned?: boolean;
 }
 /** One comments page (cursor paginated). */
 export interface BilibiliCommentsResult {

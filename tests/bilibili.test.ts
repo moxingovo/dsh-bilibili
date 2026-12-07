@@ -1,17 +1,18 @@
 /** dsh-bilibili plugin tests against the published @deepseek-ai peer deps. */
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { BilibiliOfficialProvider, browserHeaders, BILIBILI_BROWSER_HEADERS, decodeXmlEntities, mapPlayUrlData, mapSearchData, mapVideoData, parseSubtitleCues, previewPicOf, selectSubtitleTrack, subtitleTracks } from '../src/provider.ts'
-import { resolveBvidInput } from '../src/links.ts'
+import { BilibiliOfficialProvider, browserHeaders, BILIBILI_BROWSER_HEADERS, buildApiUrl, decodeXmlEntities, mapCommentsData, mapPlayUrlData, mapSearchData, mapVideoData, mapVideoshotData, parseSubtitleCues, previewPicOf, selectSubtitleTrack, subtitleTracks } from '../src/provider.ts'
+import { avToBv, extractBvid, resolveBvidInput } from '../src/links.ts'
 import { wbiSign } from '../src/wbi.ts'
 import { BilibiliError } from '../src/types.ts'
 import { boundTranscript, formatPlayUrlOutput, formatSearchOutput, formatSubtitleOutput, formatVideoOutput, parsePlayUrlArgs, parseSearchArgs, parseSubtitleArgs, parseVideoArgs, subtitleOutput } from '../src/tools.ts'
-import { DEFAULT_FFMPEG_ENV, parseFramesArgs, resolveFfmpegCommand } from '../src/frames.ts'
+import { BILIBILI_FRAMES_MAX_DOWNLOAD_BYTES, DEFAULT_FFMPEG_ENV, downloadVideoToFile, imageMediaTypeOf, parseFramesArgs, resolveFfmpegCommand } from '../src/frames.ts'
+import { commentsValue, danmakuValue } from '../src/social.ts'
 import * as plugin from '../src/index.ts'
 
 function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
@@ -310,17 +311,21 @@ describe('browser headers', () => {
 describe('cookie sources', () => {
   it('re-reads a cookie file on every request, so rotation needs no restart', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'dsh-bili-cookie-'))
-    const file = join(dir, 'sessdata.txt')
-    writeFileSync(file, 'first-token\n')
-    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse({ code: 0, message: '', data: {} }))
-    const provider = new BilibiliOfficialProvider({ cookieFile: file })
-    await provider.video({ bvid: 'BV1GJ411x7h7' })
-    writeFileSync(file, 'second-token\n')
-    await provider.video({ bvid: 'BV1GJ411x7h7' })
-    const first = (spy.mock.calls[0]?.[1] as RequestInit).headers as Record<string, string>
-    const second = (spy.mock.calls[1]?.[1] as RequestInit).headers as Record<string, string>
-    expect(first.cookie).toBe('SESSDATA=first-token')
-    expect(second.cookie).toBe('SESSDATA=second-token')
+    try {
+      const file = join(dir, 'sessdata.txt')
+      writeFileSync(file, 'first-token\n')
+      const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse({ code: 0, message: '', data: {} }))
+      const provider = new BilibiliOfficialProvider({ cookieFile: file })
+      await provider.video({ bvid: 'BV1GJ411x7h7' })
+      writeFileSync(file, 'second-token\n')
+      await provider.video({ bvid: 'BV1GJ411x7h7' })
+      const first = (spy.mock.calls[0]?.[1] as RequestInit).headers as Record<string, string>
+      const second = (spy.mock.calls[1]?.[1] as RequestInit).headers as Record<string, string>
+      expect(first.cookie).toBe('SESSDATA=first-token')
+      expect(second.cookie).toBe('SESSDATA=second-token')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('prefers the literal option, then the file, then the environment', async () => {
@@ -337,6 +342,7 @@ describe('cookie sources', () => {
       expect(cookies).toEqual(['SESSDATA=from-literal', 'SESSDATA=from-file', 'SESSDATA=from-env'])
     } finally {
       delete process.env.DSH_BILI_TEST_ENV
+      rmSync(dir, { recursive: true, force: true })
     }
   })
 })
@@ -377,5 +383,189 @@ describe('bugfix regressions', () => {
   it('blocks b23.tv redirects pointing outside bilibili domains', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 302, headers: { location: 'http://127.0.0.1/internal' } }))
     await expect(resolveBvidInput('https://b23.tv/abc123')).rejects.toThrow('outside bilibili domain')
+  })
+})
+
+
+describe('v0.4.3 audit regressions', () => {
+  it('parses /x/player/videoshot sprite sheets with grid and timestamps (P0-1)', async () => {
+    const info = mapVideoshotData({
+      img_x_len: 10,
+      img_y_len: 10,
+      image: ['//i0.hdslb.com/bfs/videoshot/137649199.jpg'],
+      index: [0, 5, 11, 17],
+    })
+    expect(info.previewPic).toBe('https://i0.hdslb.com/bfs/videoshot/137649199.jpg')
+    expect(info.spriteUrls).toEqual(['https://i0.hdslb.com/bfs/videoshot/137649199.jpg'])
+    expect(info.gridX).toBe(10)
+    expect(info.gridY).toBe(10)
+    expect(info.timestamps).toEqual([0, 5, 11, 17])
+
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = String(input)
+      if (u.includes('www.bilibili.com')) return new Response('', { status: 200 })
+      if (u.includes('/x/player/videoshot')) {
+        return jsonResponse({ code: 0, message: '', data: { img_x_len: 10, img_y_len: 10, image: ['//i0.hdslb.com/bfs/videoshot/42.jpg'], index: [0, 6] } })
+      }
+      throw new Error('unexpected url: ' + u)
+    })
+    const liveInfo = await new BilibiliOfficialProvider().playerInfo({ bvid: 'BV1GJ411x7h7', cid: 42 })
+    expect(liveInfo.previewPic).toBe('https://i0.hdslb.com/bfs/videoshot/42.jpg')
+    expect(spy).toHaveBeenCalled()
+  })
+
+  it('computes danmaku hasMore and next offset from rendered lines when character-capped (P0-2)', () => {
+    const entries = Array.from({ length: 3000 }, (_, i) => ({
+      time: i,
+      mode: 1,
+      color: 0,
+      sender: '',
+      text: 'x'.repeat(45) + String(i),
+    }))
+    const page1 = danmakuValue(entries, { bvid: 'BV1xx411c7mD', offset: 0, limit: 3000 }, 'Test')
+    const shownLines = page1.text.split('\n').filter(l => l.startsWith('[')).length
+    expect(page1.truncated).toBe(true)
+    expect(page1.hasMore).toBe(true)
+    expect(shownLines).toBeGreaterThan(0)
+    expect(shownLines).toBeLessThan(3000)
+    expect(page1.text).toContain('showing ' + String(shownLines) + ' from offset 0')
+    expect(page1.text).toContain('call again with offset ' + String(shownLines) + '.')
+  })
+
+  it('truncates oversized individual comments in place instead of skipping them and merges top_replies (B-6)', () => {
+    const mk = (i: number, len: number) => ({
+      rpid: String(i),
+      author: 'u' + String(i),
+      authorMid: 1,
+      content: 'c'.repeat(len),
+      like: 0,
+      replyCount: 0,
+      createdAt: 1700000000,
+      replies: [],
+    })
+    const rendered = commentsValue(
+      [mk(1, 100), mk(2, 45_000), mk(3, 100)],
+      { bvid: 'BV1xx411c7mD', mode: 'hot', page: 1, includeReplies: false, repliesLimit: 3 },
+      3,
+      false,
+      'NEXT',
+    )
+    expect(rendered.truncated).toBe(true)
+    expect(rendered.text).toContain('#1 u1')
+    expect(rendered.text).toContain('#2 u2')
+    expect(rendered.text).toContain('...(truncated)')
+    expect(rendered.text).not.toContain('#3 u3')
+
+    const mapped = mapCommentsData({
+      cursor: { all_count: 2, is_end: true },
+      top_replies: [{ rpid: 1, member: { uname: 'UP' }, content: { message: 'PINNED' } }],
+      replies: [
+        { rpid: 1, member: { uname: 'UP' }, content: { message: 'PINNED' } },
+        { rpid: 2, member: { uname: 'b' }, content: { message: 'normal' } },
+      ],
+    }, 'BV1xx411c7mD', 1)
+    expect(mapped.items).toHaveLength(2)
+    expect(mapped.items[0]).toMatchObject({ content: 'PINNED', pinned: true })
+    expect(mapped.items[1]).toMatchObject({ content: 'normal' })
+  })
+
+  it('maps -352 to BILIBILI_RISK_CONTROL and refreshes WBI keys once on -352 (B-7)', async () => {
+    let navCalls = 0
+    let replyCalls = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = String(input)
+      if (u.includes('www.bilibili.com')) return new Response('', { status: 200 })
+      if (u.includes('/x/web-interface/nav')) {
+        navCalls++
+        return jsonResponse({
+          code: 0,
+          message: '',
+          data: {
+            wbi_img: {
+              img_url: 'https://i0.hdslb.com/bfs/wbi/' + String(navCalls).padStart(32, 'a') + '.png',
+              sub_url: 'https://i0.hdslb.com/bfs/wbi/' + String(navCalls).padStart(32, 'b') + '.png',
+            },
+          },
+        })
+      }
+      if (u.includes('/x/v2/reply/wbi/main')) {
+        replyCalls++
+        if (replyCalls === 1) return jsonResponse({ code: -352, message: '风控校验失败', data: null })
+        return jsonResponse({ code: 0, message: '', data: { cursor: { all_count: 0, is_end: true }, replies: [] } })
+      }
+      throw new Error('unexpected url: ' + u)
+    })
+    const provider = new BilibiliOfficialProvider()
+    const res = await provider.comments({ oid: 100 })
+    expect(res.isEnd).toBe(true)
+    expect(navCalls).toBe(2)
+    expect(replyCalls).toBe(2)
+  })
+
+  it('enforces live byte ceiling in downloadVideoToFile even when Content-Length is absent (B-2)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-bili-dl-'))
+    try {
+      const chunk = new Uint8Array(2048)
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(chunk)
+          controller.enqueue(chunk)
+          controller.close()
+        },
+      })
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(stream, { status: 200 }))
+      await expect(downloadVideoToFile('https://upos.example/v.mp4', join(dir, 'v.mp4'), 3000, 5000)).rejects.toThrow(/exceeded/)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('supports av numbers, bili2233.cn links, HTML entity titles, baseUrl path prefixes, and subtitle offset continuation (O-1..O-5)', async () => {
+    expect(avToBv(170001)).toBe('BV17x411w7KC')
+    expect(extractBvid('https://www.bilibili.com/video/av170001')).toBe('BV17x411w7KC')
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, {
+      status: 302,
+      headers: { location: 'https://www.bilibili.com/video/BV1GJ411x7h7' },
+    }))
+    expect(await resolveBvidInput('https://bili2233.cn/xyz123')).toBe('BV1GJ411x7h7')
+
+    const search = mapSearchData({
+      numResults: 1,
+      result: [{ bvid: 'BV1GJ411x7h7', title: '<em class="keyword">A</em> &amp; B &quot;C&quot;' }],
+    }, 1, 10)
+    expect(search.items[0]?.title).toBe('A & B "C"')
+
+    expect(buildApiUrl('https://proxy.example/bili/', '/x/web-interface/view', { bvid: 'BV1GJ411x7h7' }).toString())
+      .toBe('https://proxy.example/bili/x/web-interface/view?bvid=BV1GJ411x7h7')
+
+    expect(imageMediaTypeOf('https://i0.hdslb.com/bfs/archive/cover.png?auth_key=123')).toBe('image/png')
+
+    const subData = {
+      bvid: 'BV1GJ411x7h7',
+      cid: 1,
+      language: 'zh-CN',
+      trackCount: 1,
+      cues: [{ from: 0, to: 2, content: 'hello world' }],
+      transcript: '0123456789abcdef',
+    }
+    const part1 = subtitleOutput(subData, 10, false, 0)
+    expect(part1).toMatchObject({ truncated: true, nextOffset: 10, transcript: '0123456789' })
+    expect(formatSubtitleOutput(part1)).toContain('offset=10')
+    const part2 = subtitleOutput(subData, 10, false, 10)
+    expect(part2).toMatchObject({ truncated: false, transcript: 'abcdef' })
+  })
+
+  it('has zero static runtime imports of optional peer packages in compiled frames.ts (P0-3) and aligns versions', () => {
+    const root = join(import.meta.dirname, '..')
+    const framesSrc = readFileSync(join(root, 'src', 'frames.ts'), 'utf8')
+    expect(framesSrc).not.toMatch(/^import\s+\{[^}]+\}\s+from\s+'@deepseek-ai\/dsh-attachment'/m)
+    expect(framesSrc).not.toMatch(/^import\s+\{[^}]+\}\s+from\s+'@deepseek-ai\/dsh-llm'/m)
+
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version: string }
+    const changelog = readFileSync(join(root, 'CHANGELOG.md'), 'utf8')
+    const skill = readFileSync(join(root, 'skills', 'plugin-tool-bilibili', 'SKILL.md'), 'utf8')
+    const firstSection = /^##\s+([^\s]+)/m.exec(changelog)?.[1]
+    expect(firstSection).toBe(pkg.version)
+    expect(skill).toContain(pkg.version)
   })
 })

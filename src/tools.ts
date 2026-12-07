@@ -70,7 +70,8 @@ export function formatPlayUrlOutput(url: string, quality: number, size: number):
   const sizeText = size >= 1024 * 1024
     ? (size / 1024 / 1024).toFixed(1) + ' MB'
     : size >= 1024 ? Math.round(size / 1024) + ' KB' : String(size) + ' B'
-  return 'Direct mp4 URL (quality qn=' + String(quality) + ', size ' + sizeText + '):\n' + url
+  return 'Direct mp4 URL (quality qn=' + String(quality) + ', size ' + sizeText + '):\n' + url +
+    '\nNote: stream URL expires in ~2 hours and requires HTTP header "Referer: https://www.bilibili.com/".'
 }
 
 /**
@@ -343,6 +344,7 @@ export interface BilibiliSubtitleOutput {
   trackCount: number
   cueCount: number
   truncated: boolean
+  nextOffset?: number
   transcript: string
 }
 
@@ -364,18 +366,21 @@ export function parseSubtitleArgs(args: {
   page?: number
   language?: string
   includeTimestamps?: boolean
+  offset?: number
 }): {
   bvid: string
   cid?: number
   page?: number
   language?: string
   includeTimestamps?: boolean
+  offset?: number
 } {
   const bvid = args.bvid.trim()
   if (bvid.length === 0) throw new Error('bvid must be a non-empty string')
   if (!BVID_PATTERN.test(bvid)) throw new Error('bvid must look like BV followed by 10 letters or digits (e.g. BV1GJ411x7h7)')
   if (args.cid !== undefined && (!Number.isInteger(args.cid) || args.cid < 1)) throw new Error('cid must be a positive integer')
   if (args.page !== undefined && (!Number.isInteger(args.page) || args.page < 1)) throw new Error('page must be a positive integer')
+  if (args.offset !== undefined && (!Number.isInteger(args.offset) || args.offset < 0)) throw new Error('offset must be a non-negative integer')
   const language = args.language === undefined ? undefined : args.language.trim()
   if (language !== undefined && language.length === 0) throw new Error('language must be a non-empty string')
   return {
@@ -384,32 +389,33 @@ export function parseSubtitleArgs(args: {
     ...args.page === undefined ? {} : { page: args.page },
     ...language === undefined ? {} : { language },
     ...args.includeTimestamps === true ? { includeTimestamps: true } : {},
+    ...args.offset === undefined || args.offset === 0 ? {} : { offset: args.offset },
   }
 }
 
 /**
- * Bound the transcript at the value level, marking any cut.
- * @param transcript - the merged cue text.
- * @param maxChars - the inclusive character cap.
- * @returns the kept prefix and whether it was cut.
+ * Bound the transcript at the value level without splitting UTF-16 surrogate pairs.
  */
 export function boundTranscript(transcript: string, maxChars: number): { transcript: string; truncated: boolean } {
   if (transcript.length <= maxChars) return { transcript, truncated: false }
-  return { transcript: transcript.slice(0, maxChars), truncated: true }
+  if (maxChars <= 0) return { transcript: '', truncated: true }
+  const last = transcript.charCodeAt(maxChars - 1)
+  const end = last >= 0xd800 && last <= 0xdbff ? maxChars - 1 : maxChars
+  return { transcript: transcript.slice(0, end), truncated: true }
 }
 
 /**
- * Project one provider result into the bounded output value.
- * @param result - the provider subtitles outcome.
- * @param maxChars - the transcript character cap.
- * @param includeTimestamps - prefix each cue line with [mm:ss] when true.
- * @returns the bounded output value.
+ * Project one provider result into the bounded output value, supporting
+ * character `offset` continuation for multi-hour transcripts.
  */
-export function subtitleOutput(result: BilibiliSubtitlesResult, maxChars: number, includeTimestamps = false): BilibiliSubtitleOutput {
+export function subtitleOutput(result: BilibiliSubtitlesResult, maxChars: number, includeTimestamps = false, offset = 0): BilibiliSubtitleOutput {
   const raw = includeTimestamps
     ? result.cues.map(cue => '[' + clock(cue.from) + '] ' + cue.content).join('\n')
     : result.transcript
-  const bounded = boundTranscript(raw, maxChars)
+  const start = Math.max(0, Math.min(offset, raw.length))
+  const sliced = raw.slice(start)
+  const bounded = boundTranscript(sliced, maxChars)
+  const nextOffset = bounded.truncated ? start + bounded.transcript.length : undefined
   return {
     bvid: result.bvid,
     cid: result.cid,
@@ -417,18 +423,21 @@ export function subtitleOutput(result: BilibiliSubtitlesResult, maxChars: number
     trackCount: result.trackCount,
     cueCount: result.cues.length,
     truncated: bounded.truncated,
+    ...(nextOffset === undefined ? {} : { nextOffset }),
     transcript: bounded.transcript,
   }
 }
 
 /**
  * Format the bounded output as the model-facing text block.
- * @param output - the bounded output value.
- * @returns a header plus the transcript, with a truncation notice.
  */
 export function formatSubtitleOutput(output: BilibiliSubtitleOutput): string {
   const header = 'Subtitle transcript for ' + output.bvid + ' (language ' + output.language + ', ' + String(output.cueCount) + ' cues)'
-  const notice = output.truncated ? '\n\n(Transcript truncated. Re-request is not available; cite the video URL instead.)' : ''
+  const notice = output.truncated
+    ? (output.nextOffset !== undefined
+      ? '\n\n(Transcript truncated at character limit; call again with offset=' + String(output.nextOffset) + ' to continue reading.)'
+      : '\n\n(Transcript truncated.)')
+    : ''
   return header + '\n\n' + output.transcript + notice
 }
 
@@ -463,11 +472,12 @@ export function applyBilibiliSubtitleTool(ctx: Context, service: BilibiliProvide
     name: 'bilibili_subtitles',
     description: 'Fetch one bilibili video\'s subtitle transcript by bvid (supports multi-part videos via page or cid, and optional [mm:ss] timestamps). Returns the merged cue text (language, cue count, and truncation flag included). Videos without an accessible track fail with a structured error.',
     parameters: {
-      bvid: { type: 'string', required: true, description: 'The video bvid (e.g. BV1GJ411x7h7).' },
+      bvid: { type: 'string', required: true, description: 'The video BV/av id or share link (e.g. BV1GJ411x7h7).' },
       page: { type: 'number', description: 'Optional 1-based part number for multi-part videos.' },
       cid: { type: 'number', description: 'Optional explicit cid (takes precedence over page).' },
       language: { type: 'string', description: 'Preferred subtitle language tag (e.g. zh-CN). Exact match wins; otherwise the first track.' },
       includeTimestamps: { type: 'boolean', description: 'Prefix each line with [mm:ss] timestamps (default false).' },
+      offset: { type: 'number', description: '0-based character offset for continuing long truncated transcripts (default 0).' },
     },
     output: {
       schema: {
@@ -480,6 +490,7 @@ export function applyBilibiliSubtitleTool(ctx: Context, service: BilibiliProvide
           trackCount: { type: 'number', required: true },
           cueCount: { type: 'number', required: true },
           truncated: { type: 'boolean', required: true },
+          nextOffset: { type: 'number' },
           transcript: { type: 'string', required: true },
         },
       },
@@ -491,7 +502,7 @@ export function applyBilibiliSubtitleTool(ctx: Context, service: BilibiliProvide
     async execute(args, exec) {
       const input = parseSubtitleArgs({ ...args, bvid: await resolveBvidInput(args.bvid, exec.signal) })
       const result = await service.subtitles(input, exec.signal)
-      return subtitleOutput(result, maxChars, input.includeTimestamps === true)
+      return subtitleOutput(result, maxChars, input.includeTimestamps === true, input.offset ?? 0)
     },
     presentCall: presentSubtitleCall,
     presentResult: presentSubtitleResult,
@@ -512,7 +523,7 @@ export function applyBilibiliPlayUrlTool(ctx: Context, service: BilibiliProvider
       bvid: { type: 'string', required: true, description: 'The video bvid (e.g. BV1GJ411x7h7).' },
       page: { type: 'number', description: 'Optional 1-based part number for multi-part videos.' },
       cid: { type: 'number', description: 'Optional explicit cid (takes precedence over page).' },
-      qn: { type: 'number', enum: [...PLAYURL_QUALITIES], description: 'Quality: 16=360P, 32=480P, 64=720P (default), 80=1080P.' },
+      qn: { type: 'number', enum: [...PLAYURL_QUALITIES], description: 'Quality: 16=360P, 32=480P, 48=720P(mp4), 64=720P (default), 80=1080P.' },
     },
     output: {
       schema: {

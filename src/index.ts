@@ -15,7 +15,8 @@ import { applyBilibiliSearchTool, applyBilibiliVideoTool, applyBilibiliSubtitleT
 import { applyBilibiliFramesTool } from './frames.ts'
 import { applyBilibiliDanmakuTool, applyBilibiliCommentsTool, BILIBILI_DANMAKU_MAX_CHARS, BILIBILI_COMMENTS_MAX_CHARS } from './social.ts'
 
-export { BilibiliOfficialProvider, BILIBILI_BROWSER_HEADERS, BILIBILI_DEFAULT_BASE_URL, BILIBILI_DEFAULT_REQUEST_TIMEOUT_MS, BILIBILI_DEFAULT_SUBTITLE_LANGUAGE, BILIBILI_DEFAULT_USER_AGENT, browserHeaders, BILIBILI_PROVIDER_ID, BILIBILI_SEARCH_MAX_PAGE_SIZE, BILIBILI_WBI_KEY_TTL_MS, BILIBILI_COOKIE_BOOTSTRAP_URL, mapSearchData, mapVideoData, subtitleTracks, selectSubtitleTrack, parseSubtitleCues } from './provider.ts'
+export { BilibiliOfficialProvider, BILIBILI_BROWSER_HEADERS, BILIBILI_COOKIE_BOOTSTRAP_URL, BILIBILI_DANMAKU_CACHE_TTL_MS, BILIBILI_DANMAKU_CONCURRENCY, BILIBILI_DANMAKU_MAX_SEGMENTS, BILIBILI_DEFAULT_BASE_URL, BILIBILI_DEFAULT_REQUEST_TIMEOUT_MS, BILIBILI_DEFAULT_SUBTITLE_LANGUAGE, BILIBILI_DEFAULT_USER_AGENT, BILIBILI_PROVIDER_ID, BILIBILI_SEARCH_MAX_PAGE_SIZE, BILIBILI_WBI_KEY_TTL_MS, browserHeaders, buildApiUrl, mapSearchData, mapVideoData, mapVideoshotData, parseSubtitleCues, previewPicOf, selectSubtitleTrack, subtitleTracks } from './provider.ts'
+export { avToBv, extractBvid, resolveBvidInput } from './links.ts'
 export type { BilibiliOfficialProviderOptions } from './provider.ts'
 export { BilibiliError } from './types.ts'
 export type {
@@ -66,10 +67,14 @@ export type { BilibiliPlayUrlArgs, BilibiliSearchArgs, BilibiliSubtitleOutput } 
 export { MIXIN_KEY_ENC_TAB, mixinKey, wbiSign } from './wbi.ts'
 export {
   BILIBILI_FRAMES_DEFAULT_COUNT,
+  BILIBILI_FRAMES_DOWNLOAD_TIMEOUT_MS,
   BILIBILI_FRAMES_MAX_COUNT,
+  BILIBILI_FRAMES_MAX_DOWNLOAD_BYTES,
   DEFAULT_FFMPEG_ENV,
   FRAME_MODES,
   applyBilibiliFramesTool,
+  downloadVideoToFile,
+  imageMediaTypeOf,
   parseFramesArgs,
   resolveFfmpegCommand,
 } from './frames.ts'
@@ -98,6 +103,9 @@ export const inject = ['tools', 'systemPrompt']
 
 /** Default cooperative tool-call timeout budget (ms). */
 export const DEFAULT_BILIBILI_TOOL_TIMEOUT_MS = 30_000
+
+/** Default cooperative timeout budget (ms) for `bilibili_frames` (covers stream download + ffmpeg). */
+export const DEFAULT_BILIBILI_FRAMES_TIMEOUT_MS = 180_000
 
 /** Environment variable naming the optional Bilibili session cookie. */
 export const DEFAULT_COOKIE_ENV = 'BILIBILI_SESSDATA'
@@ -128,8 +136,10 @@ export interface Config {
   searchMaxPageSize?: number
   /** Transcript character cap for bilibili_subtitles. */
   subtitleMaxChars?: number
-  /** Cooperative timeout budget (ms) for each tool. */
+  /** Cooperative timeout budget (ms) for standard JSON tools. */
   timeoutMs?: number
+  /** Cooperative timeout budget (ms) for bilibili_frames (default 180_000). */
+  framesTimeoutMs?: number
 }
 
 export const Config: z<Config> = z.object({
@@ -144,6 +154,7 @@ export const Config: z<Config> = z.object({
   searchMaxPageSize: z.number().step(1).min(1).default(20),
   subtitleMaxChars: z.number().step(1).min(1).default(BILIBILI_SUBTITLES_MAX_CHARS),
   timeoutMs: z.number().step(1).min(1).default(DEFAULT_BILIBILI_TOOL_TIMEOUT_MS),
+  framesTimeoutMs: z.number().step(1).min(1).default(DEFAULT_BILIBILI_FRAMES_TIMEOUT_MS),
 })
 
 /** Complete config after schemastery applies every field default. */
@@ -158,12 +169,8 @@ function configured(value: string | undefined): string | undefined {
 const GUIDANCE = "Use bilibili_search to find videos on bilibili.com by keyword; follow up with bilibili_video for one result's full metadata, bilibili_subtitles for its subtitle transcript, bilibili_danmaku for the full bullet-comment stream, or bilibili_comments for the comment area (both page through the whole dataset; pass the returned cursor/offset to continue). Use bilibili_frames for real video frames as images (image-capable models only; mode=extract runs ffmpeg on the downloaded video for full-resolution frames). Use bilibili_playurl for a direct mp4 download URL. Cite the video URL as a markdown link when you use its content."
 
 /**
- * Register the Bilibili provider and all three tools. The provider reads
- * the cookie from process.env[cookieEnv]; tool registrations are
- * effect-scoped, so they unregister with the plugin fiber.
- * @param ctx - context whose tools and systemPrompt registries receive the
- *   registrations.
- * @param config - schemastery-defaulted plugin config.
+ * Register the Bilibili provider and all seven tools. Tool registrations are
+ * effect-scoped on the plugin's own fiber, so they unregister cleanly with it.
  */
 export function apply(ctx: Context, config: Config): void {
   const resolved = config as ResolvedConfig
@@ -206,7 +213,11 @@ export function apply(ctx: Context, config: Config): void {
   // structured error where no store is mounted, instead of staying invisible
   // everywhere the host-domain mount is the only mount.
   const ffmpegPath = configured(resolved.ffmpegPath)
-  applyBilibiliFramesTool(ctx, provider, resolved.timeoutMs, ffmpegPath === undefined ? {} : { ffmpegPath })
+  const effectiveFramesTimeout = Math.max(resolved.framesTimeoutMs, resolved.timeoutMs)
+  applyBilibiliFramesTool(ctx, provider, effectiveFramesTimeout, {
+    ...(ffmpegPath === undefined ? {} : { ffmpegPath }),
+    requestTimeoutMs: resolved.requestTimeoutMs,
+  })
   applyBilibiliDanmakuTool(ctx, provider, resolved.timeoutMs)
   applyBilibiliCommentsTool(ctx, provider, resolved.timeoutMs)
 }

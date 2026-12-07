@@ -1,8 +1,8 @@
 /**
- * Accept the link shapes Bilibili actually shares: a bare BV id, a full
- * watch URL, an app share text, or a b23.tv short link (the Bilibili mobile
- * app's default share form). Short links are expanded with a single manual
- * redirect so no external page is fetched beyond the Location header.
+ * Accept the link shapes Bilibili actually shares: a bare BV id, an av<aid>
+ * id, a full watch URL, an app share text, or a b23.tv / bili2233.cn short
+ * link. Short links are expanded with bounded manual redirects confined to
+ * official Bilibili domains.
  */
 
 import { BILIBILI_DEFAULT_USER_AGENT, browserHeaders } from './provider.ts'
@@ -11,47 +11,76 @@ import { BilibiliError } from './types.ts'
 /** The canonical BV shape. */
 const BV_PATTERN = /BV[0-9A-Za-z]{10}/
 
-/** The b23.tv short-link shape. */
-const B23_PATTERN = /https?:\/\/b23\.tv\/([0-9A-Za-z]+)/i
+/** Legacy/numeric av<id> video reference (bare or inside /video/av12345). */
+const AV_PATTERN = /(?:^|[^A-Za-z0-9])av([1-9]\d{0,18})(?![A-Za-z0-9])/i
 
-/** 单跳短链探测超时（毫秒）。 */
+/** Official Bilibili short-link domains (b23.tv and bili2233.cn). */
+const SHORT_URL_PATTERN = /https?:\/\/(b23\.tv|bili2233\.cn)\/([0-9A-Za-z]+)/i
+const BARE_SHORT_PATTERN = /(?:^|\s)(b23\.tv|bili2233\.cn)\/([0-9A-Za-z]+)/i
+
+/** Per-hop timeout for short-link redirect probes (ms). */
 const SHORT_LINK_TIMEOUT_MS = 10_000
 
-/** 仅允许短链在 B 站官方域名内跳转，避免 SSRF。 */
+const BV_XOR_CODE = 23442827791579n
+const BV_MAX_AID = 1n << 51n
+const BV_BASE = 58n
+const BV_ALPHABET = 'FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf'
+
+/** Deterministically convert a numeric aid (av number) into its canonical BV1... id. */
+export function avToBv(aid: number | bigint): string {
+  const big = typeof aid === 'bigint' ? aid : BigInt(Math.trunc(aid))
+  if (big <= 0n || big >= BV_MAX_AID) {
+    throw new BilibiliError('invalid av number: ' + String(aid), 'BILIBILI_BAD_REQUEST')
+  }
+  const chars = ['B', 'V', '1', '0', '0', '0', '0', '0', '0', '0', '0', '0']
+  let idx = chars.length - 1
+  let tmp = (BV_MAX_AID | big) ^ BV_XOR_CODE
+  while (tmp > 0n && idx >= 3) {
+    chars[idx] = BV_ALPHABET[Number(tmp % BV_BASE)] ?? '0'
+    tmp /= BV_BASE
+    idx -= 1
+  }
+  ;[chars[3], chars[9]] = [chars[9]!, chars[3]!]
+  ;[chars[4], chars[7]] = [chars[7]!, chars[4]!]
+  return chars.join('')
+}
+
+/** Extract a BV id from arbitrary share text, or convert an av<id> when present. */
+export function extractBvid(text: string): string | undefined {
+  const bv = BV_PATTERN.exec(text)?.[0]
+  if (bv !== undefined) return bv
+  const avMatch = AV_PATTERN.exec(text)
+  if (avMatch?.[1] !== undefined) {
+    try {
+      return avToBv(BigInt(avMatch[1]))
+    } catch {
+      return undefined
+    }
+  }
+  return undefined
+}
+
+/** Allow redirects only within official Bilibili domains to prevent SSRF. */
 function isAllowedRedirectHost(hostname: string): boolean {
   const host = hostname.toLowerCase()
-  return host === 'b23.tv' || host === 'bilibili.com' || host.endsWith('.bilibili.com')
+  return host === 'b23.tv' || host === 'bili2233.cn' || host === 'bilibili.com' || host.endsWith('.bilibili.com')
 }
 
 /**
- * Extract a BV id from arbitrary share text.
- * @param text - raw tool input (BV, URL, share caption).
- * @returns the BV id when one appears verbatim.
- */
-export function extractBvid(text: string): string | undefined {
-  return BV_PATTERN.exec(text)?.[0]
-}
-
-/**
- * Resolve any accepted video reference to a BV id.
+ * Resolve any accepted video reference to a canonical BV id.
  *
- * Accepted: `BV...`, `https://www.bilibili.com/video/BV...`, share text
- * containing either, `https://b23.tv/<code>`, or a bare `b23.tv/<code>`.
- * @param input - the raw tool argument.
- * @param signal - caller cancellation for the short-link probe.
- * @returns the canonical BV id.
- * @throws BilibiliError BILIBILI_BAD_REQUEST when nothing resolves.
+ * Accepted: `BV...`, `av<digits>`, `https://www.bilibili.com/video/BV...|av...`,
+ * share text containing any of them, or `b23.tv/<code>` / `bili2233.cn/<code>`.
  */
 export async function resolveBvidInput(input: string, signal?: AbortSignal): Promise<string> {
   const trimmed = input.trim()
   const direct = extractBvid(trimmed)
   if (direct !== undefined) return direct
-  const short = B23_PATTERN.exec(trimmed) ?? /(?:^|\s)b23\.tv\/([0-9A-Za-z]+)/i.exec(trimmed)
-  if (short === null || short[1] === undefined) {
-    throw new BilibiliError('bvid must be a BV id or a b23.tv / bilibili.com video link', 'BILIBILI_BAD_REQUEST')
+  const short = SHORT_URL_PATTERN.exec(trimmed) ?? BARE_SHORT_PATTERN.exec(trimmed)
+  if (short === null || short[1] === undefined || short[2] === undefined) {
+    throw new BilibiliError('bvid must be a BV/av id or a b23.tv / bili2233.cn / bilibili.com video link', 'BILIBILI_BAD_REQUEST')
   }
-  const code = short[1]
-  let url = 'https://b23.tv/' + code
+  let url = 'https://' + short[1].toLowerCase() + '/' + short[2]
   for (let hop = 0; hop < 3; hop++) {
     const signals: AbortSignal[] = []
     if (signal !== undefined) signals.push(signal)
@@ -65,7 +94,7 @@ export async function resolveBvidInput(input: string, signal?: AbortSignal): Pro
       })
     } catch (cause: unknown) {
       if (signal?.aborted === true) throw cause
-      throw new BilibiliError('b23.tv link could not be resolved: ' + String(cause), 'BILIBILI_REQUEST_FAILED', { cause })
+      throw new BilibiliError('short link could not be resolved: ' + String(cause), 'BILIBILI_REQUEST_FAILED', { cause })
     }
     const location = response.headers.get('location')
     void response.body?.cancel()
@@ -74,9 +103,9 @@ export async function resolveBvidInput(input: string, signal?: AbortSignal): Pro
     if (found !== undefined) return found
     const nextUrl = new URL(location, url)
     if ((nextUrl.protocol !== 'https:' && nextUrl.protocol !== 'http:') || !isAllowedRedirectHost(nextUrl.hostname)) {
-      throw new BilibiliError('b23.tv link redirected outside bilibili domain (' + nextUrl.hostname + ')', 'BILIBILI_REDIRECT_REFUSED')
+      throw new BilibiliError('short link redirected outside bilibili domain (' + nextUrl.hostname + ')', 'BILIBILI_REDIRECT_REFUSED')
     }
     url = nextUrl.toString()
   }
-  throw new BilibiliError('b23.tv link did not resolve to a bilibili video', 'BILIBILI_BAD_REQUEST')
+  throw new BilibiliError('short link did not resolve to a bilibili video', 'BILIBILI_BAD_REQUEST')
 }

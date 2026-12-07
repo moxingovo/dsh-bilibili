@@ -2,11 +2,10 @@
  * The model-facing `bilibili_danmaku` and `bilibili_comments` tools.
  *
  * Both read the complete dataset in pages instead of a pre-capped sample:
- * - danmaku: the XML list endpoint carries every line of one video page;
- * - comments: the WBI-signed cursor endpoint walks all top-level comments,
- *   and `root` expands one comment's replies.
- * Tool results are text-first: a compact stat header plus the requested
- * window, bounded by a character cap, so a 50k-danmaku video still fits.
+ * - danmaku: 6-minute protobuf segments (`x/v2/dm/web/seg.so`, with XML list
+ *   as fallback) cached briefly per cid for instant offset pagination;
+ * - comments: the WBI-signed cursor endpoint walks all top-level comments
+ *   (including pinned `top_replies`), and `root` expands one comment's replies.
  */
 
 import type { Context } from '@deepseek-ai/cordis'
@@ -34,6 +33,15 @@ export const BILIBILI_COMMENTS_MAX_CHARS = 40_000
 
 /** The danmaku modes the tool can filter by. */
 export const DANMAKU_MODES = [1, 4, 5] as const
+
+/** Slice text to at most maxChars UTF-16 code units without splitting a surrogate pair. */
+function safeSlice(text: string, maxChars: number): string {
+  if (maxChars <= 0) return ''
+  if (text.length <= maxChars) return text
+  const last = text.charCodeAt(maxChars - 1)
+  if (last >= 0xd800 && last <= 0xdbff) return text.slice(0, maxChars - 1)
+  return text.slice(0, maxChars)
+}
 
 /** Validated danmaku arguments. */
 export interface BilibiliDanmakuArgs {
@@ -64,8 +72,6 @@ export interface BilibiliDanmakuValue {
 /**
  * Validate danmaku arguments; every numeric bound is enforced here because
  * the schema DSL only checks types.
- * @param args - schema-validated tool arguments.
- * @returns the accepted arguments with defaults filled.
  */
 export function parseDanmakuArgs(args: {
   bvid?: string
@@ -137,16 +143,15 @@ function topRepeated(entries: readonly BilibiliDanmakuEntry[], limit: number): {
 }
 
 /**
- * Select and render the danmaku window while keeping the character cap.
- * @param entries - every parsed entry, time ordered.
- * @param args - validated arguments.
- * @param title - the video title for the header.
- * @returns the bounded value.
+ * Select and render the danmaku window while keeping the character cap and
+ * computing `hasMore` / next `offset` from the actual rendered line count so
+ * character-capped pages never silently drop lines.
  */
 export function danmakuValue(
   entries: readonly BilibiliDanmakuEntry[],
   args: BilibiliDanmakuArgs,
   title: string,
+  meta: { readonly incomplete?: boolean; readonly cappedAtSec?: number } = {},
 ): BilibiliDanmakuValue {
   const matched = entries.filter(entry => {
     if (args.mode !== undefined && entry.mode !== args.mode) return false
@@ -159,27 +164,51 @@ export function danmakuValue(
   const stats = topRepeated(entries, 12)
   const byMode = new Map<number, number>()
   for (const entry of entries) byMode.set(entry.mode, (byMode.get(entry.mode) ?? 0) + 1)
-  const header = [
-    'Danmaku for ' + args.bvid + (title.length > 0 ? ' — ' + title : ''),
-    'total ' + String(entries.length) + ', matched ' + String(matched.length) +
-      ', showing ' + String(window.length) + ' from offset ' + String(args.offset),
+
+  const extraHeaderLines: string[] = [
     'modes: ' + [...byMode.entries()].sort((a, b) => b[1] - a[1]).map(([mode, count]) => 'm' + String(mode) + '×' + String(count)).join(', '),
   ]
   if (stats.length > 0) {
-    header.push('most repeated: ' + stats.map(item => '"' + item.text + '"×' + String(item.count)).join(', '))
+    extraHeaderLines.push('most repeated: ' + stats.map(item => '"' + item.text + '"×' + String(item.count)).join(', '))
   }
+  if (meta.cappedAtSec !== undefined) {
+    extraHeaderLines.push('note: video exceeds 180m; fetched first 30 segments (up to ' + clock(meta.cappedAtSec) + ')')
+  }
+  if (meta.incomplete === true) {
+    extraHeaderLines.push('note: one or more danmaku segments failed to load; results may be partial')
+  }
+
+  const titleLine = 'Danmaku for ' + args.bvid + (title.length > 0 ? ' — ' + title : '')
+  // Reserve generous room for header + footer so total output stays within cap.
+  const reservedChars = titleLine.length + extraHeaderLines.join('\n').length + 220
+  const lineBudget = Math.max(512, BILIBILI_DANMAKU_MAX_CHARS - reservedChars)
+
   const lines: string[] = []
-  let used = header.join('\n').length
+  let used = 0
   for (const entry of window) {
     const line = '[' + clock(entry.time) + '] ' + modeMarker(entry.mode) + entry.text
-    if (used + line.length + 1 > BILIBILI_DANMAKU_MAX_CHARS) break
+    if (used + line.length + 1 > lineBudget) {
+      if (lines.length === 0) {
+        lines.push(safeSlice(line, Math.max(64, lineBudget - 20)) + ' ...(truncated)')
+      }
+      break
+    }
     used += line.length + 1
     lines.push(line)
   }
-  const hasMore = args.offset + window.length < matched.length
-  const truncated = window.length > 0 && lines.length < window.length
+
+  const shownCount = lines.length
+  const nextOffset = args.offset + shownCount
+  const hasMore = nextOffset < matched.length
+  const truncated = window.length > 0 && shownCount < window.length
+  const header = [
+    titleLine,
+    'total ' + String(entries.length) + ', matched ' + String(matched.length) +
+      ', showing ' + String(shownCount) + ' from offset ' + String(args.offset),
+    ...extraHeaderLines,
+  ]
   const footer = hasMore
-    ? 'More lines follow: call again with offset ' + String(args.offset + window.length) + '.'
+    ? 'More lines follow: call again with offset ' + String(nextOffset) + '.'
     : 'This is the last page of matched danmaku.'
   return {
     bvid: args.bvid,
@@ -205,11 +234,7 @@ export interface BilibiliCommentsArgs {
   repliesLimit: number
 }
 
-/**
- * Validate comment arguments.
- * @param args - schema-validated tool arguments.
- * @returns the accepted arguments with defaults filled.
- */
+/** Validate comment arguments. */
 export function parseCommentsArgs(args: {
   bvid?: string
   mode?: string
@@ -252,26 +277,26 @@ function stamp(epochSeconds: number): string {
 }
 
 /** Render the replies of one comment, bounded by the caller's budget. */
-function replyLines(replies: readonly BilibiliCommentReply[], limit: number, budget: number): string[] {
+function replyLines(replies: readonly BilibiliCommentReply[], limit: number, budget: number): { lines: string[]; truncated: boolean } {
   const lines: string[] = []
   let used = 0
+  let truncated = false
   for (const reply of replies.slice(0, limit)) {
     const line = '    ↳ ' + reply.author + ': ' + reply.content + ' (♥' + String(reply.like) + ', ' + stamp(reply.createdAt) + ')'
-    if (used + line.length > budget) break
-    used += line.length
+    if (used + line.length + 1 > budget) {
+      truncated = true
+      break
+    }
+    used += line.length + 1
     lines.push(line)
   }
-  return lines
+  return { lines, truncated }
 }
 
 /**
- * Render one comments page (or one reply page) as bounded text.
- * @param items - comments of this page.
- * @param args - validated arguments.
- * @param total - total top-level comments.
- * @param end - whether this is the last page.
- * @param nextOffset - cursor for the next page.
- * @returns the bounded value.
+ * Render one comments page as bounded text. Oversized individual comments are
+ * truncated in place rather than silently skipped, so no comment is lost when
+ * advancing to `nextOffset`.
  */
 export function commentsValue(
   items: readonly BilibiliComment[],
@@ -279,34 +304,50 @@ export function commentsValue(
   total: number,
   end: boolean,
   nextOffset?: string,
-): { text: string; truncated: boolean } {
-  const header = [
-    'Comments for ' + args.bvid + ' (sort ' + args.mode + '): total ' + String(total) + ', showing ' + String(items.length),
-  ]
-  const lines: string[] = []
-  let used = header.join('\n').length
-  let truncated = false
-  items.forEach((item, index) => {
-    // 带上 rpid: 只有拿到它才能用 root 参数展开楼中楼。
-    const head = '#' + String(index + 1) + ' ' + item.author + ' (♥' + String(item.like) + ', ' + stamp(item.createdAt) +
-      ', replies ' + String(item.replyCount) + ', rpid ' + item.rpid + ')'
-    const body = item.content
-    if (used + head.length + body.length + 2 > BILIBILI_COMMENTS_MAX_CHARS) {
-      truncated = true
-      return
-    }
-    used += head.length + body.length + 2
-    lines.push(head, body)
-    if (args.includeReplies && item.replies.length > 0) {
-      const replies = replyLines(item.replies, args.repliesLimit, BILIBILI_COMMENTS_MAX_CHARS - used)
-      used += replies.join('\n').length
-      lines.push(...replies)
-    }
-  })
+): { text: string; truncated: boolean; shown: number } {
   const footer = end
     ? 'This is the last page of comments.'
     : 'More comments follow: call again with offset "' + String(nextOffset ?? '') + '".'
-  return { text: [...header, '', ...lines, '', footer].join('\n'), truncated }
+  const maxBodyBudget = BILIBILI_COMMENTS_MAX_CHARS - footer.length - 160
+  const lines: string[] = []
+  let used = 0
+  let truncated = false
+  let shown = 0
+
+  for (let index = 0; index < items.length; index++) {
+    const item = items[index]!
+    const pinTag = item.pinned === true ? '[pinned] ' : ''
+    const head = '#' + String(index + 1) + ' ' + pinTag + item.author + ' (♥' + String(item.like) + ', ' + stamp(item.createdAt) +
+      ', replies ' + String(item.replyCount) + ', rpid ' + item.rpid + ')'
+    const body = item.content
+    const needed = head.length + body.length + 2
+    if (used + needed > maxBodyBudget) {
+      truncated = true
+      const remainingForBody = maxBodyBudget - used - head.length - 20
+      if (remainingForBody >= 32 || shown === 0) {
+        const cut = safeSlice(body, Math.max(32, remainingForBody)) + ' ...(truncated)'
+        lines.push(head, cut)
+        shown++
+      }
+      break
+    }
+    used += needed
+    lines.push(head, body)
+    shown++
+    if (args.includeReplies && item.replies.length > 0) {
+      const sub = replyLines(item.replies, args.repliesLimit, maxBodyBudget - used)
+      if (sub.truncated) truncated = true
+      if (sub.lines.length > 0) {
+        used += sub.lines.join('\n').length + 1
+        lines.push(...sub.lines)
+      }
+    }
+  }
+
+  const header = [
+    'Comments for ' + args.bvid + ' (sort ' + args.mode + '): total ' + String(total) + ', showing ' + String(shown),
+  ]
+  return { text: [...header, '', ...lines, '', footer].join('\n'), truncated, shown }
 }
 
 /** Register the bilibili_danmaku tool. */
@@ -315,7 +356,7 @@ export function applyBilibiliDanmakuTool(ctx: Context, service: BilibiliProvider
     name: 'bilibili_danmaku',
     description: 'Read the full danmaku (bullet comments) of one bilibili video page. Returns every line of the page as time-ordered text, with total/matched counts and the most repeated lines; use offset/limit to page through large videos, and timeFrom/timeTo/keyword/mode to filter. Read-only.',
     parameters: {
-      bvid: { type: 'string', required: true, description: 'The video bvid (e.g. BV1GJ411x7h7).' },
+      bvid: { type: 'string', required: true, description: 'The video BV/av id or share link (e.g. BV1GJ411x7h7).' },
       page: { type: 'number', description: 'Optional 1-based part number for multi-part videos.' },
       cid: { type: 'number', description: 'Explicit page cid (takes precedence over page; defaults to the first page).' },
       offset: { type: 'number', description: '0-based start index into the matched lines. Defaults to 0.' },
@@ -352,7 +393,10 @@ export function applyBilibiliDanmakuTool(ctx: Context, service: BilibiliProvider
         ...input.cid === undefined ? {} : { cid: input.cid },
         ...input.page === undefined ? {} : { page: input.page },
       }, exec.signal)
-      const value = danmakuValue(result.entries, input, result.title)
+      const value = danmakuValue(result.entries, input, result.title, {
+        ...(result.incomplete === true ? { incomplete: true } : {}),
+        ...(result.cappedAtSec === undefined ? {} : { cappedAtSec: result.cappedAtSec }),
+      })
       return { ...value, cid: result.cid }
     },
     presentCall(args): GenericCallView {
@@ -368,9 +412,9 @@ export function applyBilibiliDanmakuTool(ctx: Context, service: BilibiliProvider
 export function applyBilibiliCommentsTool(ctx: Context, service: BilibiliProviderLike, timeoutMs: number): void {
   ctx.tools.register(defineTool({
     name: 'bilibili_comments',
-    description: 'Read the comment area of one bilibili video. Without root: returns one page of top-level comments (sort hot/time) with like counts and reply counts; pass the returned offset to walk every page. With root (a comment rpid): returns the replies of that comment, page by page. Read-only.',
+    description: 'Read the comment area of one bilibili video. Without root: returns one page of top-level comments (including pinned uploader comments on page 1, sort hot/time) with like counts and reply counts; pass the returned offset to walk every page. With root (a comment rpid): returns the replies of that comment, page by page. Read-only.',
     parameters: {
-      bvid: { type: 'string', required: true, description: 'The video bvid (e.g. BV1GJ411x7h7).' },
+      bvid: { type: 'string', required: true, description: 'The video BV/av id or share link (e.g. BV1GJ411x7h7).' },
       mode: { type: 'string', enum: ['hot', 'time'], description: 'hot (default) or time.' },
       offset: { type: 'string', description: 'Opaque cursor from the previous call; omit for the first page.' },
       root: { type: 'string', description: 'A top-level comment rpid; switches to its reply list.' },
@@ -406,22 +450,36 @@ export function applyBilibiliCommentsTool(ctx: Context, service: BilibiliProvide
           page: input.page,
           pageSize: 20,
         }, exec.signal)
-        const text = [
-          'Replies under comment ' + input.root + ': total ' + String(page.total) + ', page ' + String(page.page) +
-            ', showing ' + String(page.items.length),
-          '',
-          ...page.items.map(item => '↳ ' + item.author + ' (♥' + String(item.like) + ', ' + stamp(item.createdAt) + '): ' + item.content),
-          '',
-          page.hasMore ? 'More replies follow: call again with page ' + String(page.page + 1) + '.' : 'This is the last page of replies.',
-        ].join('\n')
+        const footer = page.hasMore
+          ? 'More replies follow: call again with page ' + String(page.page + 1) + '.'
+          : 'This is the last page of replies.'
+        const budget = BILIBILI_COMMENTS_MAX_CHARS - footer.length - 160
+        const renderedLines: string[] = []
+        let used = 0
+        let truncated = false
+        for (const item of page.items) {
+          const line = '↳ ' + item.author + ' (♥' + String(item.like) + ', ' + stamp(item.createdAt) + '): ' + item.content
+          if (used + line.length + 1 > budget) {
+            truncated = true
+            const rem = budget - used - 20
+            if (rem >= 32 || renderedLines.length === 0) {
+              renderedLines.push(safeSlice(line, Math.max(32, rem)) + ' ...(truncated)')
+            }
+            break
+          }
+          used += line.length + 1
+          renderedLines.push(line)
+        }
+        const header = 'Replies under comment ' + input.root + ': total ' + String(page.total) + ', page ' + String(page.page) +
+          ', showing ' + String(renderedLines.length)
         return {
           bvid: input.bvid,
           kind: 'replies' as const,
           total: page.total,
-          shown: page.items.length,
+          shown: renderedLines.length,
           isEnd: !page.hasMore,
-          truncated: false,
-          text: text.slice(0, BILIBILI_COMMENTS_MAX_CHARS),
+          truncated,
+          text: [header, '', ...renderedLines, '', footer].join('\n'),
         }
       }
       const result = await service.comments({
@@ -434,7 +492,7 @@ export function applyBilibiliCommentsTool(ctx: Context, service: BilibiliProvide
         bvid: input.bvid,
         kind: 'comments' as const,
         total: result.total,
-        shown: result.items.length,
+        shown: rendered.shown,
         isEnd: result.isEnd,
         ...result.nextOffset === undefined ? {} : { nextOffset: result.nextOffset },
         truncated: rendered.truncated,

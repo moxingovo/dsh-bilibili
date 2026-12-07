@@ -70,8 +70,9 @@ with the structured code `BILIBILI_LOGIN_REQUIRED`. A bare token is fine — the
 | `requestTimeoutMs` | `30000` | Per-request timeout in ms. |
 | `subtitleLanguage` | `zh-CN` | Preferred subtitle language tag; exact match wins, else the first track. |
 | `searchMaxPageSize` | `20` | Page-size ceiling for `bilibili_search`. |
-| `subtitleMaxChars` | `80000` | Transcript character cap for `bilibili_subtitles`, value-level with a `truncated` flag. |
-| `timeoutMs` | `30000` | Cooperative tool-call timeout budget. |
+| `subtitleMaxChars` | `80000` | Transcript character cap for `bilibili_subtitles`, value-level with a `truncated` flag and `offset` continuation. |
+| `timeoutMs` | `30000` | Cooperative tool-call timeout budget for standard JSON tools. |
+| `framesTimeoutMs` | `180000` | Cooperative timeout budget in ms for `bilibili_frames` (stream download + ffmpeg extraction). |
 
 Override any field in `profiles/web/cordis.patch.yml` — later layers win per row:
 

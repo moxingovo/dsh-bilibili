@@ -1,6 +1,6 @@
 # dsh-plugin-bilibili
 
-[中文](README.zh.md) | **English** · [Changelog](CHANGELOG.md) · [Releases](https://github.com/moxingovo/dsh-bilibili/releases)
+[中文](https://github.com/moxingovo/dsh-bilibili/blob/main/docs/README.zh.md) | **English** · [Changelog](https://github.com/moxingovo/dsh-bilibili/blob/main/CHANGELOG.md) · [Releases](https://github.com/moxingovo/dsh-bilibili/releases)
 
 A **Bilibili retrieval plugin** for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness).
 After install the agent gains seven tools:
@@ -20,8 +20,8 @@ frame images only — it never stores or re-uploads videos.
 
 > Unofficial community plugin — not affiliated with DeepSeek or Bilibili.
 >
-> **Harness compatibility**: **0.3.0** is verified on **DeepSeek Harness 0.1.7-rc.2** and
-> **0.1.6-alpha.2** (Typert API Gateway) from one build. The 0.1.0–0.1.5 line works as well —
+> **Harness compatibility**: **0.4.4** is verified on **DeepSeek Harness 0.2.0-rc.2**, **0.1.7-rc.2**, and
+> **0.1.6-alpha.2** (Typert API Gateway) from one build. The 0.1.0–0.2.x lines all work —
 > nothing in the plugin uses the 0.1.6+ codec API. Version map in [Compatibility](#compatibility).
 
 ## Install
@@ -93,16 +93,17 @@ Tools fail with structured errors carrying these codes:
 
 | Code | Meaning |
 |---|---|
-| `BILIBILI_RISK_CONTROL` | `-412` risk control. Retry later; an implicit search already retried once with `pubdate`. |
+| `BILIBILI_RISK_CONTROL` | `-412` or `-352` risk control. WBI `-352` refreshes signing keys and retries once automatically; an implicit search already retried once with `pubdate`. |
 | `BILIBILI_FORBIDDEN` | `-403` refused. |
 | `BILIBILI_NOT_FOUND` | `-404` video missing or deleted. |
 | `BILIBILI_LOGIN_REQUIRED` | `-101` needs the login cookie (subtitles, higher-quality play URLs). |
+| `BILIBILI_BAD_REQUEST` | Invalid arguments (e.g. malformed BV/av/short link, missing bvid/oid, or out-of-range multi-part `page`). |
 | `BILIBILI_SUBTITLES_UNAVAILABLE` | No accessible track, or an empty subtitle body. |
 | `BILIBILI_PLAYURL_UNAVAILABLE` | No usable mp4 direct URL for this video. |
-| `BILIBILI_REDIRECT_REFUSED` | A redirect was refused — the credential-safety guard. |
+| `BILIBILI_REDIRECT_REFUSED` | A redirect was refused — the credential-safety / SSRF guard. |
 | `BILIBILI_BAD_RESPONSE` | Non-JSON body, or an envelope without a `code` field. |
 | `BILIBILI_API_ERROR` | Envelope `code` non-zero and not covered by a specific mapping above. |
-| `BILIBILI_REQUEST_FAILED` | Network failure, including timeouts. |
+| `BILIBILI_REQUEST_FAILED` | Network failure, including timeouts (transient socket resets retry once). |
 | `BILIBILI_WBI_KEYS_UNAVAILABLE` | Signing keys could not be obtained. |
 
 `bilibili_frames` is registered on the plugin's own fiber like the other six tools, so it is
@@ -115,11 +116,9 @@ section for why.
 
 ## Skills
 
-Two companion skills ship in `skills/`:
+One consolidated skill ships in `skills/`:
 
-- `plugin-tool-bilibili` — tool usage: arguments, return shapes, error routing, fallbacks.
-- `plugin-web-bilibili` — the host-side provider: config keys, the SESSDATA credential, WBI /
-  risk-control behaviour, and the full error-code table.
+- `plugin-tool-bilibili` — unified guide covering all 7 tools (multi-part selection, timestamped subtitles, frame extraction bounds, danmaku & comment pagination) plus host-side troubleshooting (`BILIBILI_SESSDATA` / `cookieFile`, WBI & risk-control behaviour, and the full error-code table).
 
 **DeepSeek Harness does not auto-load skills that live inside a plugin package.** Copy them into your
 user skill root, or point a preset's `skill-filesystem` at the installed package:
@@ -142,13 +141,16 @@ Either way the agent consults the matching skill before calling the tools.
 
 ## Security
 
-- The cookie is read from the environment (or an explicit literal config value) only; it never enters
-  logs or tool output.
-- Every request refuses redirects, so the cookie can never be forwarded to another origin.
-- The cookie is sent only to the configured API host (`api.bilibili.com` by default); subtitle CDN
-  downloads carry no cookie.
-- No video or audio download (`bilibili_frames`' `extract` mode downloads the mp4 to a temp directory
-  to run ffmpeg, then deletes it).
+- The cookie is read only from an explicit literal config value, a hot-reloaded `cookieFile`, or the
+  configured environment variable (`cookieEnv`); it never enters logs or tool output.
+- Every API and CDN request uses `redirect: 'manual'` and refuses redirects, so cookies can never be
+  forwarded to another origin. Only `b23.tv` / `bili2233.cn` share-link expansion follows redirects —
+  strictly without credentials and restricted to an official domain allowlist (`b23.tv`, `bili2233.cn`,
+  `*.bilibili.com`).
+- The cookie is sent only to the configured API host (`api.bilibili.com` by default); subtitle and image
+  CDN downloads carry no cookie.
+- No persistent video or audio download (`bilibili_frames`' `extract` mode streams a compact 480P mp4
+  under a strict 100 MB ceiling to a temp directory for ffmpeg, then deletes it in `finally`).
 
 ## Development
 
@@ -156,7 +158,7 @@ Node 22 or newer:
 
 ```sh
 npm ci
-npm test          # 20 tests, fully offline (mocked HTTP)
+npm test          # 44 tests, fully offline (mocked HTTP)
 npm run typecheck # runs against the published DeepSeek Harness packages
 npm run build
 ```
@@ -178,14 +180,18 @@ upstream rc-stage publishing issue and disappears once upstream fixes the metada
 
 | Plugin | DeepSeek Harness | Notes |
 |---|---|---|
-| 0.2.3 | **0.1.7-rc.2**, 0.1.6-alpha.2 | 0.1.7 removed the shared `plugin` message-source kind; `bilibili_frames` declares its own `bilibili-frames` kind. One build serves both. |
+| 0.4.4 | **0.2.0-rc.2**, 0.1.7-rc.2, 0.1.6-alpha.2 | Aligned `bilibili_video`/`bilibili_playurl` `bvid` schema descriptions; added 4 P1/P2 regression tests (44 total); fixed npm homepage (`readmeFilename`) and synchronized bilingual READMEs. |
+| 0.4.3 | **0.2.0-rc.2**, 0.1.7-rc.2, 0.1.6-alpha.2 | Real `/x/player/videoshot` sprite sheets, fixed danmaku/comment truncation, dynamic optional peer imports, 5-way concurrent danmaku + 5m cache, WBI `-352` auto-refresh, `av` & `bili2233.cn` support. |
+| 0.4.1–0.4.2 | **0.2.0-rc.2**, 0.1.7-rc.2, 0.1.6-alpha.2 | Full browser headers against risk control, hot-reloaded `cookieFile`, `ffmpegPath`/`BILI_FFMPEG`, WBI signing consistency & SSRF allowlist for short links. |
+| 0.4.0 | **0.2.0-rc.2**, 0.1.7-rc.2, 0.1.6-alpha.2 | End-to-end multi-part support, timestamped subtitles, 480P 100 MB frame extraction guard, consolidated single `plugin-tool-bilibili` skill. |
+| 0.3.0 | **0.2.0-rc.2**, 0.1.7-rc.2, 0.1.6-alpha.2 | Added `bilibili_danmaku` (protobuf segments) and `bilibili_comments` (WBI cursor + reply threads). |
+| 0.2.4 | **0.2.0-rc.2**, 0.1.7-rc.2, 0.1.6-alpha.2 | Verified on DSH 0.2.0-rc.2 (official desktop runtime); `devDependencies` target `@deepseek-ai/*@0.2.0-rc.2`. |
+| 0.2.3 | 0.1.7-rc.2, 0.1.6-alpha.2 | `bilibili_frames` declares its own `bilibili-frames` message-source kind; one build serves both. |
 | 0.2.2 | 0.1.6-alpha.2 | Verified, no code change (the plugin does not use the typert codec API). |
 | 0.2.0–0.2.1 | 0.1.0 – 0.1.6 | `bilibili_playurl` and `bilibili_frames` landed here. |
 | 0.1.x | 0.1.0 line | `bilibili_search` / `bilibili_video` / `bilibili_subtitles` only. |
 
-Live-verified on 0.1.7-rc.2: `bilibili_search`, `bilibili_video`, `bilibili_playurl`.
-`bilibili_subtitles` returns the documented `BILIBILI_SUBTITLES_UNAVAILABLE` for videos without a
-track. Typecheck, build and all 20 tests pass against `@deepseek-ai/*@0.1.7-rc.2`.
+Typecheck, build, and all 44 offline tests pass against `@deepseek-ai/*@0.2.0-rc.2`.
 
 ## License
 

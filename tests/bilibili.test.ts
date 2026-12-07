@@ -11,7 +11,7 @@ import { avToBv, extractBvid, resolveBvidInput } from '../src/links.ts'
 import { wbiSign } from '../src/wbi.ts'
 import { BilibiliError } from '../src/types.ts'
 import { boundTranscript, formatPlayUrlOutput, formatSearchOutput, formatSubtitleOutput, formatVideoOutput, parsePlayUrlArgs, parseSearchArgs, parseSubtitleArgs, parseVideoArgs, subtitleOutput } from '../src/tools.ts'
-import { BILIBILI_FRAMES_MAX_DOWNLOAD_BYTES, DEFAULT_FFMPEG_ENV, downloadVideoToFile, imageMediaTypeOf, parseFramesArgs, resolveFfmpegCommand } from '../src/frames.ts'
+import { BILIBILI_FRAMES_MAX_DOWNLOAD_BYTES, DEFAULT_FFMPEG_ENV, applyBilibiliFramesTool, downloadVideoToFile, imageMediaTypeOf, parseFramesArgs, resolveFfmpegCommand } from '../src/frames.ts'
 import { commentsValue, danmakuValue } from '../src/social.ts'
 import * as plugin from '../src/index.ts'
 
@@ -555,17 +555,214 @@ describe('v0.4.3 audit regressions', () => {
     expect(part2).toMatchObject({ truncated: false, transcript: 'abcdef' })
   })
 
-  it('has zero static runtime imports of optional peer packages in compiled frames.ts (P0-3) and aligns versions', () => {
+  it('fetches danmaku segments with 5-way bounded concurrency, caches per cid for 5 min, and reports 180m cap or partial failure', async () => {
+    const encodeVarint = (n: number): number[] => {
+      const out: number[] = []
+      let v = n
+      do {
+        let byte = v & 0x7f
+        v = Math.floor(v / 128)
+        if (v > 0) byte |= 0x80
+        out.push(byte)
+      } while (v > 0)
+      return out
+    }
+    const encodeSeg = (progressMs: number, text: string): Uint8Array => {
+      const textBytes = Array.from(new TextEncoder().encode(text))
+      const elem = [0x10, ...encodeVarint(progressMs), 0x18, 1, 0x3a, ...encodeVarint(textBytes.length), ...textBytes]
+      return new Uint8Array([0x0a, ...encodeVarint(elem.length), ...elem])
+    }
+
+    let nowMs = 1_000_000
+    let active = 0
+    let peakActive = 0
+    let segCalls = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = String(input)
+      if (u.includes('/x/web-interface/view')) {
+        return jsonResponse({
+          code: 0,
+          message: '',
+          data: { aid: 11, cid: 777, title: 'Long Video', duration: 360 * 35, pages: [{ cid: 777, page: 1, part: 'P1', duration: 360 * 35 }] },
+        })
+      }
+      if (u.includes('/x/v2/dm/web/seg.so')) {
+        segCalls++
+        active++
+        if (active > peakActive) peakActive = active
+        await new Promise(resolve => setTimeout(resolve, 5))
+        active--
+        const segIdx = Number(new URL(u).searchParams.get('segment_index') ?? '1')
+        return new Response(encodeSeg(segIdx * 1000, 'dm-' + String(segIdx)), { status: 200 })
+      }
+      throw new Error('unexpected url: ' + u)
+    })
+
+    const provider = new BilibiliOfficialProvider({ now: () => nowMs })
+    const first = await provider.danmaku({ bvid: 'BV1GJ411x7h7' })
+    expect(segCalls).toBe(30)
+    expect(peakActive).toBeGreaterThan(1)
+    expect(peakActive).toBeLessThanOrEqual(5)
+    expect(first.cappedAtSec).toBe(10800)
+    expect(first.incomplete).toBeUndefined()
+    const renderedCapped = danmakuValue(first.entries, { bvid: 'BV1GJ411x7h7', offset: 0, limit: 50 }, first.title, { cappedAtSec: first.cappedAtSec })
+    expect(renderedCapped.text).toContain('video exceeds 180m; fetched first 30 segments (up to 180:00)')
+
+    // Within 5-minute TTL, pagination reuses per-cid cache without re-fetching seg.so
+    nowMs += 60_000
+    const cached = await provider.danmaku({ bvid: 'BV1GJ411x7h7' })
+    expect(segCalls).toBe(30)
+    expect(cached.entries).toHaveLength(30)
+
+    // Partial failure keeps succeeded segments, marks incomplete, and does not cache
+    vi.restoreAllMocks()
+    let partialSegCalls = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = String(input)
+      if (u.includes('/x/web-interface/view')) {
+        return jsonResponse({
+          code: 0,
+          message: '',
+          data: { aid: 12, cid: 888, title: 'Two Seg Video', duration: 600, pages: [{ cid: 888, page: 1, part: 'P1', duration: 600 }] },
+        })
+      }
+      if (u.includes('/x/v2/dm/web/seg.so')) {
+        partialSegCalls++
+        const segIdx = Number(new URL(u).searchParams.get('segment_index') ?? '1')
+        if (segIdx === 2) return new Response('err', { status: 500 })
+        return new Response(encodeSeg(1000, 'ok-seg-1'), { status: 200 })
+      }
+      throw new Error('unexpected url: ' + u)
+    })
+    const partial = await provider.danmaku({ bvid: 'BV1GJ411x7h7' })
+    expect(partialSegCalls).toBe(2)
+    expect(partial.incomplete).toBe(true)
+    expect(partial.entries).toHaveLength(1)
+    const renderedPartial = danmakuValue(partial.entries, { bvid: 'BV1GJ411x7h7', offset: 0, limit: 50 }, partial.title, { incomplete: partial.incomplete })
+    expect(renderedPartial.text).toContain('one or more danmaku segments failed to load; results may be partial')
+  })
+
+  it('rejects bilibili_frames extract startSec >= duration before calling playurl or downloading', async () => {
+    const ctx = new Context()
+    await (ctx.plugin(SystemPrompt, {})).await()
+    await (ctx.plugin(ToolRuntime, {})).await()
+    ctx.provide('llm' as never)
+    ctx.set('llm' as never, {
+      resolveModelInfo: async () => ({ inputModalities: ['text', 'image'] }),
+    } as never)
+    ctx.provide('attachments' as never)
+    ctx.set('attachments' as never, {
+      imageLimits: { maxImagesPerMessage: 4, mediaTypes: ['image/png', 'image/jpeg'] },
+      saveImage: async () => { throw new Error('should not save') },
+    } as never)
+
+    const playurlSpy = vi.fn(async () => { throw new Error('playurl should not be called') })
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    const mockService = {
+      video: async () => ({
+        bvid: 'BV1GJ411x7h7', aid: 1, cid: 100, title: 'Short', description: '', author: 'up', authorMid: 1,
+        play: 1, danmaku: 0, comment: 0, favorite: 0, coin: 0, share: 0, like: 0, duration: 60,
+        publishAt: '', coverUrl: '', url: '', typeName: '',
+        pages: [{ cid: 100, page: 1, part: 'P1', duration: 60 }],
+      }),
+      playurl: playurlSpy,
+    } as unknown as Parameters<typeof applyBilibiliFramesTool>[1]
+
+    applyBilibiliFramesTool(ctx, mockService, 30_000)
+    const res = await ctx.tools.execute({
+      signal: new AbortController().signal,
+      callId: 'c-frames-bounds' as never,
+      name: 'bilibili_frames',
+      arguments: { bvid: 'BV1GJ411x7h7', mode: 'extract', startSec: 60 },
+      agent: {
+        options: { provider: 'mock', model: 'vision-model' },
+        session: { requestHeader: () => undefined },
+      } as never,
+    })
+    expect(res.isError).toBe(true)
+    expect(JSON.stringify(res)).toContain('must be less than the video part duration')
+    expect(playurlSpy).not.toHaveBeenCalled()
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('retries once on transient ECONNRESET network failure', async () => {
+    let calls = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      calls++
+      if (calls === 1) {
+        const inner = Object.assign(new Error('socket reset'), { code: 'ECONNRESET' })
+        throw new TypeError('fetch failed', { cause: inner })
+      }
+      return jsonResponse({ code: 0, message: '', data: { aid: 1, cid: 10, title: 'Recovered', pages: [{ cid: 10, page: 1, part: 'P1', duration: 30 }] } })
+    })
+    const detail = await new BilibiliOfficialProvider().video({ bvid: 'BV1GJ411x7h7' })
+    expect(calls).toBe(2)
+    expect(detail.title).toBe('Recovered')
+  })
+
+  it('coalesces concurrent resolveWbiKeys and ensureAnonymousCookies requests', async () => {
+    let bootstrapCalls = 0
+    let navCalls = 0
+    let replyCalls = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = String(input)
+      if (u.includes('www.bilibili.com')) {
+        bootstrapCalls++
+        await new Promise(resolve => setTimeout(resolve, 15))
+        return new Response('', { status: 200, headers: { 'set-cookie': 'buvid3=anon123; Path=/' } })
+      }
+      if (u.includes('/x/web-interface/nav')) {
+        navCalls++
+        await new Promise(resolve => setTimeout(resolve, 15))
+        return jsonResponse({
+          code: 0,
+          message: '',
+          data: {
+            wbi_img: {
+              img_url: 'https://i0.hdslb.com/bfs/wbi/' + 'a'.repeat(32) + '.png',
+              sub_url: 'https://i0.hdslb.com/bfs/wbi/' + 'b'.repeat(32) + '.png',
+            },
+          },
+        })
+      }
+      if (u.includes('/x/v2/reply/wbi/main')) {
+        replyCalls++
+        return jsonResponse({ code: 0, message: '', data: { cursor: { all_count: 0, is_end: true }, replies: [] } })
+      }
+      throw new Error('unexpected url: ' + u)
+    })
+    const provider = new BilibiliOfficialProvider()
+    await Promise.all([
+      provider.comments({ oid: 101 }),
+      provider.comments({ oid: 102 }),
+      provider.comments({ oid: 103 }),
+    ])
+    expect(bootstrapCalls).toBe(1)
+    expect(navCalls).toBe(1)
+    expect(replyCalls).toBe(3)
+  })
+
+  it('has zero static runtime imports of optional peer packages in compiled frames.ts (P0-3) and aligns versions and docs', () => {
     const root = join(import.meta.dirname, '..')
     const framesSrc = readFileSync(join(root, 'src', 'frames.ts'), 'utf8')
     expect(framesSrc).not.toMatch(/^import\s+\{[^}]+\}\s+from\s+'@deepseek-ai\/dsh-attachment'/m)
     expect(framesSrc).not.toMatch(/^import\s+\{[^}]+\}\s+from\s+'@deepseek-ai\/dsh-llm'/m)
 
-    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version: string }
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version: string; files: string[] }
     const changelog = readFileSync(join(root, 'CHANGELOG.md'), 'utf8')
     const skill = readFileSync(join(root, 'skills', 'plugin-tool-bilibili', 'SKILL.md'), 'utf8')
+    const readmeEn = readFileSync(join(root, 'README.md'), 'utf8')
+    const readmeZh = readFileSync(join(root, 'docs', 'README.zh.md'), 'utf8')
     const firstSection = /^##\s+([^\s]+)/m.exec(changelog)?.[1]
     expect(firstSection).toBe(pkg.version)
     expect(skill).toContain(pkg.version)
+    expect(pkg.files).toContain('README.md')
+    expect(pkg.files).not.toContain('README.zh.md')
+    expect(readmeEn).not.toContain('plugin-web-bilibili')
+    expect(readmeZh).not.toContain('plugin-web-bilibili')
+    expect(readmeEn).toContain('BILIBILI_BAD_REQUEST')
+    expect(readmeZh).toContain('BILIBILI_BAD_REQUEST')
+    expect(readmeEn).toContain('-352')
+    expect(readmeZh).toContain('-352')
   })
 })

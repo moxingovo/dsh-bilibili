@@ -5,6 +5,29 @@ GitHub Release 正文。因此**第一个 `## ` 小节必须正好等于 `packag
 (例如 `## 0.2.3`),并且这一节要自带完整叙述 —— 正文会一直取到下一个 `## ` 为止；
 这段说明本身不能放在两个版本小节之间,否则会被当作正文一起发出去。
 
+## 0.4.4
+
+(2026-12-07) **补齐 v0.4.3 P1/P2 回归单元测试、统一工具参数描述、修复 npm 线上首页默认展示中文页并全面同步双语文档**。
+
+### 修复与测试加固
+
+- **补齐 4 项 P1/P2 离线回归单元测试（测试总数 40 → 44）**：
+  - 弹幕 5 路受控并发拉取、按 `cid` 的 5 分钟 LRU 缓存命中，以及超 180 分钟（30 段）或部分分段失败时的头部提示（`cappedAtSec` / `incomplete`）；
+  - `bilibili_frames` `extract` 模式下载前的 `startSec >= duration` 越界拦截（确保不调用 `playurl` 也不触发下载）；
+  - 瞬时网络断连（`ECONNRESET`）自动重试一次；
+  - `resolveWbiKeys` 与 `ensureAnonymousCookies` 的并发请求合并去重。
+- **统一工具 Schema 参数描述**：`bilibili_video` 与 `bilibili_playurl` 的 `bvid` 参数描述对齐为 `The video BV/av id or share link (e.g. BV1GJ411x7h7).`，与其余工具及底层 `resolveBvidInput` 能力保持一致。
+- **修复 npm 线上首页默认命中 `README.zh.md`**：将中文文档迁至 `docs/README.zh.md`（规避 npm-packlist 自动强制打包根目录 `README*` 导致 `readmeFilename` 选中中文页），从 `package.json` 的 `files` 中移除 `README.zh.md`，并将英文 `README.md` 顶部的中文文档与 Changelog 链接改为 GitHub 绝对 URL，确保 npm 包首页稳定展示英文 `README.md` 且全部链接可正常跳转。
+
+### 文档与一致性同步
+
+- **同步中英文 README**：移除英文 `README.md` 残留的旧技能名 `plugin-web-bilibili`，统一为单份 `plugin-tool-bilibili`；补齐双语错误码表（加入 `BILIBILI_BAD_REQUEST` 与 `-352`）；补充安全章节中的 `cookieFile` 热读取与短链官方白名单无凭据跳转说明；更新测试计数为 44 项并补齐兼容性表至 `0.4.4`（涵盖 `0.2.0-rc.2`）。
+- **防漂移断言**：单元测试自动校验 `package.json`、`CHANGELOG.md`、`SKILL.md` 版本一致，并核对双语 README 与 `package.json` 打包清单不漂移。
+
+### 验证
+
+- `npm run typecheck`、`npm run build`、`npm test`（44/44）全部通过。
+
 ## 0.4.3
 
 (2026-12-07) **修复 `bilibili_frames` 真实雪碧图、弹幕/评论截断丢数据与可选依赖加载崩溃，全面增强性能、风控恢复与链接兼容**。

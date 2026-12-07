@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-bilibili",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "DeepSeek Harness plugin: Bilibili keyword video search, video metadata, subtitle transcripts, direct play URLs, multimodal frame viewing and full danmaku/comment reading (bilibili_search / bilibili_video / bilibili_subtitles / bilibili_playurl / bilibili_frames / bilibili_danmaku / bilibili_comments). Anonymous by default with risk-control bootstrapping; an optional SESSDATA unlocks login-gated subtitles and higher-quality streams.",
   "keywords": [
     "deepseek-harness",
@@ -21,7 +21,6 @@
     "cordis.patch.yml",
     "CHANGELOG.md",
     "README.md",
-    "README.zh.md",
     "LICENSE",
     "skills/**/*"
   ],

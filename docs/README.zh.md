@@ -1,6 +1,6 @@
 # dsh-plugin-bilibili
 
-**简体中文** | [English](README.md) · [更新日志](CHANGELOG.md) · [下载](https://github.com/moxingovo/dsh-bilibili/releases)
+**简体中文** | [English](../README.md) · [更新日志](../CHANGELOG.md) · [下载](https://github.com/moxingovo/dsh-bilibili/releases)
 
 为 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 打造的 **B 站检索插件**。
 安装后 Agent 获得七个工具：
@@ -23,8 +23,8 @@
 
 > 非官方社区插件，与 DeepSeek、哔哩哔哩官方均无关。
 >
-> **Harness 兼容性**：**0.3.0** 已在 **DeepSeek Harness 0.1.7-rc.2** 与 **0.1.6-alpha.2**
-> （Typert API Gateway）上验证，同一份构建同时服务两条线；0.1.0–0.1.5 线同样可用 ——
+> **Harness 兼容性**：**0.4.4** 已在 **DeepSeek Harness 0.2.0-rc.2**、**0.1.7-rc.2** 与 **0.1.6-alpha.2**
+> （Typert API Gateway）上验证，同一份构建同时服务全线；0.1.0–0.2.x 线同样可用 ——
 > 本插件不使用 0.1.6+ 的 codec API。版本对照见[兼容性](#兼容性)。
 
 ## 安装
@@ -94,16 +94,17 @@ BILIBILI_SESSDATA=<你的裸 token>
 
 | 代码 | 含义 |
 |---|---|
-| `BILIBILI_RISK_CONTROL` | `-412` 风控。稍后重试即可；隐式搜索已自动用 `pubdate` 重试过一次。 |
+| `BILIBILI_RISK_CONTROL` | `-412` 或 `-352` 风控。WBI `-352` 已自动刷新签名密钥重试一次；隐式搜索已自动用 `pubdate` 重试过一次。 |
 | `BILIBILI_FORBIDDEN` | `-403` 被拒绝。 |
 | `BILIBILI_NOT_FOUND` | `-404` 视频不存在或已删除。 |
 | `BILIBILI_LOGIN_REQUIRED` | `-101` 需要登录 cookie（字幕、更高清晰度直链）。 |
+| `BILIBILI_BAD_REQUEST` | 参数非法（如无效 BV/av/短链、缺少 bvid/oid 或分 P 序号 `page` 越界）。 |
 | `BILIBILI_SUBTITLES_UNAVAILABLE` | 无可访问字幕轨，或字幕体为空。 |
 | `BILIBILI_PLAYURL_UNAVAILABLE` | 该视频没有可用 mp4 直链。 |
-| `BILIBILI_REDIRECT_REFUSED` | 出现重定向被拒 —— 凭据安全保护生效。 |
+| `BILIBILI_REDIRECT_REFUSED` | 出现重定向被拒 —— 凭据与 SSRF 安全保护生效。 |
 | `BILIBILI_BAD_RESPONSE` | 非 JSON 响应，或信封缺 `code` 字段。 |
 | `BILIBILI_API_ERROR` | 信封 `code` 非 0 且不属于上面这些具体映射。 |
-| `BILIBILI_REQUEST_FAILED` | 网络失败，含超时。 |
+| `BILIBILI_REQUEST_FAILED` | 网络失败，含超时（瞬断自动重试一次）。 |
 | `BILIBILI_WBI_KEYS_UNAVAILABLE` | 拿不到签名密钥。 |
 
 `bilibili_frames` 与其余六个工具一样注册在插件自身的 fiber 上，因此**在所有挂载了本插件的
@@ -139,11 +140,10 @@ cp -r node_modules/dsh-plugin-bilibili/skills/* ~/.dsh/skills/
 
 ## 安全
 
-- cookie 只从环境变量（或显式的字面量配置）读取，绝不进入日志或工具输出。
-- 每次请求拒绝重定向，cookie 不可能被转发到其他源。
-- cookie 只发送给配置的 API 主机（默认 `api.bilibili.com`）；字幕 CDN 下载不携带 cookie。
-- 不下载视频与音频（`bilibili_frames` 的 `extract` 模式会把 mp4 下到临时目录供 ffmpeg 抽帧，
-  随后删除）。
+- cookie 只从显式字面量配置、热读取的 `cookieFile` 或配置的环境变量（`cookieEnv`）读取，绝不进入日志或工具输出。
+- 所有 API 与 CDN 请求均设置 `redirect: 'manual'` 拒绝重定向，cookie 不可能被转发到其他源；仅 `b23.tv` / `bili2233.cn` 分享短链展开会在**不携带任何凭据**的前提下，于官方域名白名单（`b23.tv`、`bili2233.cn`、`*.bilibili.com`）内安全跟踪跳转。
+- cookie 只发送给配置的 API 主机（默认 `api.bilibili.com`）；字幕与图片 CDN 下载不携带 cookie。
+- 不持久化下载视频与音频（`bilibili_frames` 的 `extract` 模式会流式下载 480P mp4 到临时目录供 ffmpeg 抽帧，实时强制执行 100MB 字节上限，随后在 `finally` 中删除）。
 
 ## 开发
 
@@ -151,13 +151,13 @@ cp -r node_modules/dsh-plugin-bilibili/skills/* ~/.dsh/skills/
 
 ```sh
 npm ci
-npm test          # 22 项，完全离线（HTTP 全部 mock）
+npm test          # 44 项，完全离线（HTTP 全部 mock）
 npm run typecheck # 针对已发布的 DeepSeek Harness 包执行
 npm run build
 ```
 
 仓库用 `package-lock.json` 钉死依赖树，CI 跑的就是上面这四条命令
-（`.github/workflows/ci.yml`）。发布流程见 [RELEASE.md](RELEASE.md)。
+（`.github/workflows/ci.yml`）。发布流程见 [RELEASE.md](../RELEASE.md)。
 
 ## 已知问题
 
@@ -172,15 +172,19 @@ lockfile 已锁定可用版本。这是上游 rc 阶段的发布问题，上游�
 
 | 插件版本 | DeepSeek Harness | 说明 |
 |---|---|---|
-| 0.2.3 | **0.1.7-rc.2**、0.1.6-alpha.2 | 0.1.7 移除了共享的 `plugin` 消息来源 kind，`bilibili_frames` 改为声明自有的 `bilibili-frames` kind；一份构建两条线通用。 |
+| 0.4.4 | **0.2.0-rc.2**、0.1.7-rc.2、0.1.6-alpha.2 | 统一 `bilibili_video`/`bilibili_playurl` 的 `bvid` 参数描述；补齐 4 项 P1/P2 回归单测（共 44 项）；修复 npm 默认展示中文页问题并全面同步中英文 README。 |
+| 0.4.3 | **0.2.0-rc.2**、0.1.7-rc.2、0.1.6-alpha.2 | 接入真实 `/x/player/videoshot` 雪碧图、修复弹幕/评论截断与翻页偏移、可选依赖按需动态导入、5 路并发弹幕与 5 分钟缓存、WBI `-352` 自动刷新重试、支持 `av` 号与 `bili2233.cn` 短链。 |
+| 0.4.1–0.4.2 | **0.2.0-rc.2**、0.1.7-rc.2、0.1.6-alpha.2 | 补齐完整浏览器请求头防风控、新增 `cookieFile` 热读取与 `ffmpegPath`/`BILI_FFMPEG`、修复 WBI 签名一致性与短链 SSRF 白名单。 |
+| 0.4.0 | **0.2.0-rc.2**、0.1.7-rc.2、0.1.6-alpha.2 | 全链路多 P 支持、字幕时间戳、抽帧 480P 与 100MB 保护，技能合并精简为单份 `plugin-tool-bilibili`。 |
+| 0.3.0 | **0.2.0-rc.2**、0.1.7-rc.2、0.1.6-alpha.2 | 新增 `bilibili_danmaku`（protobuf 分段弹幕）与 `bilibili_comments`（WBI 游标评论与楼中楼）。 |
+| 0.2.4 | **0.2.0-rc.2**、0.1.7-rc.2、0.1.6-alpha.2 | 在 DSH 0.2.0-rc.2（官方桌面端内置运行时）上验证通过，`devDependencies` 指向 `@deepseek-ai/*@0.2.0-rc.2`。 |
+| 0.2.3 | 0.1.7-rc.2、0.1.6-alpha.2 | `bilibili_frames` 声明自有的 `bilibili-frames` 消息来源 kind；一份构建两条线通用。 |
 | 0.2.2 | 0.1.6-alpha.2 | 已验证，无需改代码（本插件不使用 typert codec API）。 |
 | 0.2.0–0.2.1 | 0.1.0 – 0.1.6 | `bilibili_playurl` 与 `bilibili_frames` 在这一段落地。 |
 | 0.1.x | 0.1.0 线 | 只有 `bilibili_search` / `bilibili_video` / `bilibili_subtitles`。 |
 
-0.1.7-rc.2 上实测：`bilibili_search`、`bilibili_video`、`bilibili_playurl` 可用；
-`bilibili_subtitles` 对无字幕视频返回文档化错误 `BILIBILI_SUBTITLES_UNAVAILABLE`。
-typecheck、build 与全部 20 项测试针对 `@deepseek-ai/*@0.1.7-rc.2` 通过。
+typecheck、build 与全部 44 项离线测试针对 `@deepseek-ai/*@0.2.0-rc.2` 通过。
 
 ## 许可证
 
-MIT，见 [LICENSE](LICENSE)。
+MIT，见 [LICENSE](../LICENSE)。

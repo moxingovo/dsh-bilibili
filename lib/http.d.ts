@@ -1,0 +1,49 @@
+/**
+ * HTTP transport helpers for Bilibili requests: browser-consistent headers,
+ * reverse-proxy-safe URL construction (preserving WBI `%20` signing encoding),
+ * single transient-socket retry, and caller-isolated Promise coalescing.
+ */
+/** Default browser-identifying User-Agent header. */
+export declare const BILIBILI_DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
+/**
+ * The headers a real browser sends to bilibili beside its user agent.
+ *
+ * Risk control fingerprints the whole header set, not only the user agent: a
+ * request carrying `user-agent` alone answers `-412` ("request was banned") or
+ * an empty result page even when a valid SESSDATA cookie is attached. Measured
+ * on 2026-10-27 against `/x/web-interface/wbi/search/type`: UA only -> 0 rows,
+ * UA plus these headers -> 20 rows.
+ */
+export declare const BILIBILI_BROWSER_HEADERS: Readonly<Record<string, string>>;
+/**
+ * Build the browser-consistent header set for one request.
+ * @param userAgent - the configured or default user agent.
+ * @param extra - per-call headers merged last (for example `accept`).
+ * @returns a fresh header record every request may mutate.
+ */
+export declare function browserHeaders(userAgent: string, extra?: Readonly<Record<string, string>>): Record<string, string>;
+/**
+ * Join baseUrl and an API path while preserving any reverse-proxy path prefix
+ * (e.g. `https://proxy.example/bili` + `/x/web-interface/view`).
+ * For WBI-signed requests (`w_rid` present), spaces are encoded as `%20` via
+ * `encodeURIComponent` so the wire query matches the signature byte-for-byte.
+ */
+export declare function buildApiUrl(baseUrl: string, path: string, params: Readonly<Record<string, string | number>>): URL;
+/**
+ * Execute one idempotent GET with a per-attempt timeout and one short backoff
+ * retry on transient socket failures. Caller cancellation aborts immediately.
+ */
+export declare function fetchWithRetry(url: string | URL, init: Omit<RequestInit, 'signal'>, timeoutMs: number, signal?: AbortSignal): Promise<Response>;
+/**
+ * Coalesce concurrent async calls into a single shared execution while
+ * decoupling the underlying AbortSignal from any individual caller:
+ * - aborting one caller rejects only that caller immediately without
+ *   cancelling sibling callers sharing the in-flight request;
+ * - the underlying AbortController is aborted only when every active waiter
+ *   has aborted, and the slot is cleared immediately so subsequent callers
+ *   start a fresh request.
+ */
+export declare class CoalescedTask<T> {
+    private inflight;
+    run(factory: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T>;
+}

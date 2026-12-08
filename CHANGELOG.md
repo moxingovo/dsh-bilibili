@@ -5,6 +5,27 @@ GitHub Release 正文。因此**第一个 `## ` 小节必须正好等于 `packag
 (例如 `## 0.2.3`),并且这一节要自带完整叙述 —— 正文会一直取到下一个 `## ` 为止；
 这段说明本身不能放在两个版本小节之间,否则会被当作正文一起发出去。
 
+## 0.4.5
+
+(2026-12-08) **并发去重取消信号隔离、匿名引导响应体释放、Provider 模块化拆分与工程细节整理**。
+
+### 核心修复
+
+- **解耦并发去重的共享 `AbortSignal`**：新增 `CoalescedTask<T>` 抽象用于 `resolveWbiKeys` 与 `ensureAnonymousCookies` 的并发请求合并；单个调用方中途取消时仅立即拒绝自身、不再误伤同批复用的其余正常请求，仅当所有活跃等待者全部取消时才中止底层共享请求并释放槽位。
+- **修复匿名引导请求未释放响应体**：`ensureAnonymousCookies` 捕获首页 `Set-Cookie` 后显式调用 `void response.body?.cancel()`，避免 Node `undici` 连接流挂起。
+- **补齐字幕 CDN 状态码检查**：`fetchSubtitleCues` 在解析 JSON 前校验 `response.ok`，遇到 4xx/5xx 立即释放响应体并抛出结构化 `BILIBILI_REQUEST_FAILED`。
+
+### 架构与工程优化
+
+- **拆分 `src/provider.ts`**：将原 1325 行单文件按职责拆分为 `src/http.ts`（浏览器头、URL 构造、瞬断重试、`CoalescedTask`）、`src/parsers.ts`（纯函数窄化映射、XML 实体/弹幕解析、手写 Protobuf 解析）与 `src/provider.ts`（`BilibiliOfficialProvider` 业务编排），并保留原有全部公开导出向后兼容。
+- **异步读取 `cookieFile`**：`resolveCookie` 改用 `node:fs/promises` 的异步 `readFile`，消除纯异步 I/O 链路中的同步文件读取，保持每次请求热更新与不可读静默回退语义不变。
+- **修正注释与格式瑕疵**：将悬空 JSDoc 归位至 `subtitleTracks` 上方；更新 `src/index.ts`、`src/tools.ts` 与 `src/provider.ts` 的顶部/内联工具数注释；统一 `parseDanmakuSegment` 缩进与 `cookieHeader` 单引号风格。
+- **清理冗余开发依赖**：移除 `package.json` 及 `package-lock.json` 中未使用的 `tsdown`（实际构建由 `tsc -p tsconfig.json` 完成）。
+
+### 测试与验证
+
+- 离线单测扩充至 46 项（新增并发取消信号隔离、bootstrap 响应体释放与字幕 CDN 非 2xx 拒绝回归用例），`npm run typecheck`、`npm run build`、`npm test`（46/46）全部通过。
+
 ## 0.4.4
 
 (2026-12-07) **补齐 v0.4.3 P1/P2 回归单元测试、统一工具参数描述、修复 npm 线上首页默认展示中文页并全面同步双语文档**。

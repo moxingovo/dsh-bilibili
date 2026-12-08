@@ -20,7 +20,7 @@ frame images only — it never stores or re-uploads videos.
 
 > Unofficial community plugin — not affiliated with DeepSeek or Bilibili.
 >
-> **Harness compatibility**: **0.4.4** is verified on **DeepSeek Harness 0.2.0-rc.2**, **0.1.7-rc.2**, and
+> **Harness compatibility**: **0.4.5** is verified on **DeepSeek Harness 0.2.0-rc.2**, **0.1.7-rc.2**, and
 > **0.1.6-alpha.2** (Typert API Gateway) from one build. The 0.1.0–0.2.x lines all work —
 > nothing in the plugin uses the 0.1.6+ codec API. Version map in [Compatibility](#compatibility).
 
@@ -158,7 +158,7 @@ Node 22 or newer:
 
 ```sh
 npm ci
-npm test          # 44 tests, fully offline (mocked HTTP)
+npm test          # 46 tests, fully offline (mocked HTTP)
 npm run typecheck # runs against the published DeepSeek Harness packages
 npm run build
 ```
@@ -180,6 +180,7 @@ upstream rc-stage publishing issue and disappears once upstream fixes the metada
 
 | Plugin | DeepSeek Harness | Notes |
 |---|---|---|
+| 0.4.5 | **0.2.0-rc.2**, 0.1.7-rc.2, 0.1.6-alpha.2 | Isolated caller `AbortSignal` during coalesced WBI/bootstrap requests, cancelled bootstrap response body, added subtitle CDN `response.ok` guard, split `provider.ts` into `http.ts`/`parsers.ts`/`provider.ts`, switched `cookieFile` reads to async `readFile`, cleaned up comments/formatting & unused `tsdown` (46 tests). |
 | 0.4.4 | **0.2.0-rc.2**, 0.1.7-rc.2, 0.1.6-alpha.2 | Aligned `bilibili_video`/`bilibili_playurl` `bvid` schema descriptions; added 4 P1/P2 regression tests (44 total); fixed npm homepage (`readmeFilename`) and synchronized bilingual READMEs. |
 | 0.4.3 | **0.2.0-rc.2**, 0.1.7-rc.2, 0.1.6-alpha.2 | Real `/x/player/videoshot` sprite sheets, fixed danmaku/comment truncation, dynamic optional peer imports, 5-way concurrent danmaku + 5m cache, WBI `-352` auto-refresh, `av` & `bili2233.cn` support. |
 | 0.4.1–0.4.2 | **0.2.0-rc.2**, 0.1.7-rc.2, 0.1.6-alpha.2 | Full browser headers against risk control, hot-reloaded `cookieFile`, `ffmpegPath`/`BILI_FFMPEG`, WBI signing consistency & SSRF allowlist for short links. |
@@ -191,7 +192,7 @@ upstream rc-stage publishing issue and disappears once upstream fixes the metada
 | 0.2.0–0.2.1 | 0.1.0 – 0.1.6 | `bilibili_playurl` and `bilibili_frames` landed here. |
 | 0.1.x | 0.1.0 line | `bilibili_search` / `bilibili_video` / `bilibili_subtitles` only. |
 
-Typecheck, build, and all 44 offline tests pass against `@deepseek-ai/*@0.2.0-rc.2`.
+Typecheck, build, and all 46 offline tests pass against `@deepseek-ai/*@0.2.0-rc.2`.
 
 ## License
 

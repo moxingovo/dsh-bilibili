@@ -5,7 +5,7 @@ description: Use before calling bilibili_search, bilibili_video, bilibili_subtit
 
 # B 站工具套件使用与排查指南（plugin-tool-bilibili）
 
-插件版本：0.4.4（独立插件 `dsh-plugin-bilibili`，已在 DeepSeek Harness 0.2.0-rc.2 / 0.1.7-rc.2 / 0.1.6-alpha.2 上验证）。
+插件版本：0.4.5（独立插件 `dsh-plugin-bilibili`，已在 DeepSeek Harness 0.2.0-rc.2 / 0.1.7-rc.2 / 0.1.6-alpha.2 上验证）。
 
 ## 工具总览（7 个只读工具）
 

@@ -1,34 +1,20 @@
 /**
- * The official bilibili API provider: search/type video search, the view
- * metadata endpoint, and WBI-signed player subtitle retrieval, all over
- * plain HTTPS JSON. Anonymous by default; an optional cookie unlocks
- * login-gated subtitles. Every request refuses redirects, and the cookie is
- * only ever sent to the configured API host - never to subtitle CDN hosts.
+ * The official Bilibili API provider: video search, view metadata, playurl,
+ * videoshot preview sprites, WBI-signed subtitle tracks, 6-minute protobuf
+ * danmaku segments (with XML fallback), and WBI-signed comment threads.
+ *
+ * Anonymous by default with homepage cookie bootstrapping; an optional cookie
+ * unlocks login-gated subtitles and higher-quality streams. Every request
+ * refuses redirects, and credentials are sent only to the configured API host
+ * — never to subtitle or image CDN hosts.
  */
-import type { BilibiliComment, BilibiliCommentRepliesResult, BilibiliCommentReply, BilibiliCommentsResult, BilibiliDanmakuEntry, BilibiliDanmakuResult, BilibiliPlayUrlResult, BilibiliPlayerInfo, BilibiliSearchRequest, BilibiliSearchResult, BilibiliSubtitleCue, BilibiliSubtitleTrack, BilibiliSubtitlesResult, BilibiliVideoDetail } from './types.ts';
+import type { BilibiliCommentRepliesResult, BilibiliCommentsResult, BilibiliDanmakuResult, BilibiliPlayUrlResult, BilibiliPlayerInfo, BilibiliSearchRequest, BilibiliSearchResult, BilibiliSubtitlesResult, BilibiliVideoDetail } from './types.ts';
+export { BILIBILI_BROWSER_HEADERS, BILIBILI_DEFAULT_USER_AGENT, CoalescedTask, browserHeaders, buildApiUrl, } from './http.ts';
+export { decodeXmlEntities, mapComment, mapCommentRepliesData, mapCommentReply, mapCommentsData, mapPlayUrlData, mapSearchData, mapVideoData, mapVideoshotData, parseDanmakuSegment, parseDanmakuXml, parseSubtitleCues, previewPicOf, selectSubtitleTrack, subtitleTracks, } from './parsers.ts';
 /** Provider registry id for the official API implementation. */
 export declare const BILIBILI_PROVIDER_ID = "bilibili-official";
 /** Default API base URL. */
 export declare const BILIBILI_DEFAULT_BASE_URL = "https://api.bilibili.com";
-/** Default browser-identifying User-Agent header. */
-export declare const BILIBILI_DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
-/**
- * The headers a real browser sends to bilibili beside its user agent.
- *
- * Risk control fingerprints the whole header set, not only the user agent: a
- * request carrying `user-agent` alone answers `-412` ("request was banned") or
- * an empty result page even when a valid SESSDATA cookie is attached. Measured
- * on 2026-10-27 against `/x/web-interface/wbi/search/type`: UA only -> 0 rows,
- * UA plus these headers -> 20 rows.
- */
-export declare const BILIBILI_BROWSER_HEADERS: Readonly<Record<string, string>>;
-/**
- * Build the browser-consistent header set for one request.
- * @param userAgent - the configured or default user agent.
- * @param extra - per-call headers merged last (for example `accept`).
- * @returns a fresh header record every request may mutate.
- */
-export declare function browserHeaders(userAgent: string, extra?: Readonly<Record<string, string>>): Record<string, string>;
 /** Default per-request cooperative timeout (ms). */
 export declare const BILIBILI_DEFAULT_REQUEST_TIMEOUT_MS = 30000;
 /** How long resolved WBI keys are reused before re-fetching from the nav API. */
@@ -45,13 +31,6 @@ export declare const BILIBILI_DANMAKU_MAX_SEGMENTS = 30;
 export declare const BILIBILI_DANMAKU_CONCURRENCY = 5;
 /** In-memory TTL for cached per-cid danmaku datasets so offset pagination is instant. */
 export declare const BILIBILI_DANMAKU_CACHE_TTL_MS: number;
-/**
- * Join baseUrl and an API path while preserving any reverse-proxy path prefix
- * (e.g. `https://proxy.example/bili` + `/x/web-interface/view`).
- * For WBI-signed requests (`w_rid` present), spaces are encoded as `%20` via
- * `encodeURIComponent` so the wire query matches the signature byte-for-byte.
- */
-export declare function buildApiUrl(baseUrl: string, path: string, params: Readonly<Record<string, string | number>>): URL;
 /** Options for one provider instance; the plugin resolves the cookie. */
 export interface BilibiliOfficialProviderOptions {
     /** API base URL; defaults to BILIBILI_DEFAULT_BASE_URL. */
@@ -82,8 +61,8 @@ export interface BilibiliOfficialProviderOptions {
 export declare class BilibiliOfficialProvider {
     readonly id = "bilibili-official";
     private wbiKeyPair;
-    private wbiKeyPromise;
-    private bootstrapPromise;
+    private readonly wbiKeyTask;
+    private readonly bootstrapTask;
     private readonly danmakuCache;
     private readonly anonymousCookies;
     private readonly options;
@@ -180,7 +159,7 @@ export declare class BilibiliOfficialProvider {
     private fetchSubtitleCues;
     /**
      * Bootstrap the anonymous buvid3 cookie from the homepage once per
-     * instance (coalesced across concurrent callers).
+     * instance (coalesced across concurrent callers without sharing AbortSignals).
      */
     private ensureAnonymousCookies;
     /** Merge every Set-Cookie line of one response into the anonymous jar. */
@@ -198,9 +177,9 @@ export declare class BilibiliOfficialProvider {
     private userAgent;
     /**
      * Resolve the optional user credential. The literal option wins, then a
-     * readable cookie file (re-read on every request, so a rotated token applies
-     * without a restart), then the environment variable. A bare SESSDATA token
-     * and a full Cookie header are both accepted.
+     * readable cookie file (re-read asynchronously on every request, so a rotated
+     * token applies without a restart), then the environment variable. A bare
+     * SESSDATA token and a full Cookie header are both accepted.
      * @returns the credential text, or undefined for anonymous access.
      */
     private resolveCookie;
@@ -209,83 +188,3 @@ export declare class BilibiliOfficialProvider {
     /** Unix seconds from the injected clock or the real one. */
     private nowSec;
 }
-/**
- * Map a search/type data payload into one normalized result page.
- * @param data - the envelope data payload.
- * @param page - the requested page.
- * @param pageSize - the requested page size.
- * @returns rows, totals, and whether more pages follow.
- */
-export declare function mapSearchData(data: unknown, page: number, pageSize: number): BilibiliSearchResult;
-/**
- * Map a view data payload into one normalized video detail.
- * @param data - the envelope data payload.
- * @param bvid - the requested bvid (echoed as the canonical identity).
- * @returns the normalized metadata.
- */
-export declare function mapVideoData(data: unknown, bvid: string): BilibiliVideoDetail;
-/**
- * Extract the track list from a player endpoint data payload.
- * @param data - the envelope data payload.
- * @returns the available tracks.
- * @throws BilibiliError BILIBILI_SUBTITLES_UNAVAILABLE for a missing or empty list.
- */
-/** Map a playurl payload into the normalized direct-URL result. */
-export declare function mapPlayUrlData(data: unknown, bvid: string, cid: number): BilibiliPlayUrlResult;
-/** Map `/x/player/videoshot` payload into sprite URLs, grid dimensions, and frame timestamps. */
-export declare function mapVideoshotData(data: unknown): BilibiliPlayerInfo;
-/** Extract the first preview sprite URL from a videoshot or legacy player payload; undefined when absent. */
-export declare function previewPicOf(data: unknown): string | undefined;
-export declare function subtitleTracks(data: unknown): BilibiliSubtitleTrack[];
-/**
- * Select one track: an exact language match wins; otherwise the first.
- * @param tracks - the available tracks.
- * @param preferred - the preferred language tag.
- * @returns the selected track.
- */
-export declare function selectSubtitleTrack(tracks: readonly BilibiliSubtitleTrack[], preferred: string): BilibiliSubtitleTrack;
-/**
- * Parse a subtitle JSON body into validated cues (malformed rows dropped).
- * @param body - the track file parsed JSON.
- * @returns the cues in file order.
- * @throws BilibiliError BILIBILI_SUBTITLES_UNAVAILABLE for a body without cues.
- */
-export declare function parseSubtitleCues(body: unknown): readonly BilibiliSubtitleCue[];
-/** Decode the minimal XML entities bilibili emits inside danmaku text. */
-export declare function decodeXmlEntities(value: string): string;
-/**
- * Parse the danmaku XML list into time-ordered entries.
- * A row is `<d p="time,mode,size,color,ts,pool,sender,rowid">text</d>`.
- * Malformed rows are dropped; the endpoint carries no envelope.
- * @param xml - the raw XML body.
- * @returns entries ordered by time ascending.
- */
-export declare function parseDanmakuXml(xml: string): BilibiliDanmakuEntry[];
-/**
- * Parse one 6-minute danmaku segment protobuf (`DmSegMobileReply`).
- *
- * Only the fields the tool needs are decoded: DanmakuElem.progress (2),
- * mode (3), color (5), midHash (6), content (7). Unknown fields are skipped,
- * so a newer server-side schema does not break parsing.
- * @param bytes - the raw segment body.
- * @returns parsed entries (rows without content are dropped).
- */
-export declare function parseDanmakuSegment(bytes: Uint8Array): BilibiliDanmakuEntry[];
-/** Map one reply row into the narrow reply shape. */
-export declare function mapCommentReply(row: Record<string, unknown>): BilibiliCommentReply;
-/** Map one top-level reply row into the comment shape. */
-export declare function mapComment(row: Record<string, unknown>, pinned?: boolean): BilibiliComment;
-/**
- * Map the WBI main endpoint payload into one cursor page, prepending pinned
- * comments (`top_replies` / `top.upper`) on the initial page without duplicates.
- */
-export declare function mapCommentsData(data: unknown, bvid: string, aid: number, includePinned?: boolean): BilibiliCommentsResult;
-/**
- * Map the reply/reply endpoint payload into one reply page.
- * @param data - the envelope data payload.
- * @param aid - the numeric oid used.
- * @param root - the root comment rpid.
- * @param page - the requested page number.
- * @returns the normalized reply page.
- */
-export declare function mapCommentRepliesData(data: unknown, aid: number, root: string, page: number): BilibiliCommentRepliesResult;

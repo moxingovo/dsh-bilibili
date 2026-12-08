@@ -1,11 +1,11 @@
 /**
- * dsh-bilibili: one DeepSeek Harness plugin that registers the Bilibili
- * capability (bilibili_search / bilibili_video / bilibili_subtitles /
- * bilibili_playurl / bilibili_frames) with its official API provider.
- * Anonymous by default with risk-control bootstrapping; an optional SESSDATA
- * from the environment unlocks login-gated subtitles and higher-quality
- * streams. bilibili_frames returns real video frames as images for
- * image-capable models.
+ * dsh-bilibili: one DeepSeek Harness plugin that registers all seven Bilibili
+ * tools (bilibili_search / bilibili_video / bilibili_subtitles /
+ * bilibili_playurl / bilibili_frames / bilibili_danmaku / bilibili_comments)
+ * with its official API provider. Anonymous by default with risk-control
+ * bootstrapping; an optional SESSDATA from config, cookieFile, or the
+ * environment unlocks login-gated subtitles and higher-quality streams.
+ * bilibili_frames returns real video frames as images for image-capable models.
  */
 import type { Context } from '@deepseek-ai/cordis';
 import z from '@deepseek-ai/schemastery';

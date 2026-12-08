@@ -1,11 +1,11 @@
 /**
- * dsh-bilibili: one DeepSeek Harness plugin that registers the Bilibili
- * capability (bilibili_search / bilibili_video / bilibili_subtitles /
- * bilibili_playurl / bilibili_frames) with its official API provider.
- * Anonymous by default with risk-control bootstrapping; an optional SESSDATA
- * from the environment unlocks login-gated subtitles and higher-quality
- * streams. bilibili_frames returns real video frames as images for
- * image-capable models.
+ * dsh-bilibili: one DeepSeek Harness plugin that registers all seven Bilibili
+ * tools (bilibili_search / bilibili_video / bilibili_subtitles /
+ * bilibili_playurl / bilibili_frames / bilibili_danmaku / bilibili_comments)
+ * with its official API provider. Anonymous by default with risk-control
+ * bootstrapping; an optional SESSDATA from config, cookieFile, or the
+ * environment unlocks login-gated subtitles and higher-quality streams.
+ * bilibili_frames returns real video frames as images for image-capable models.
  */
 
 import type { Context } from '@deepseek-ai/cordis'
@@ -208,7 +208,7 @@ export function apply(ctx: Context, config: Config): void {
   // `ctx.inject(['attachments'], …)` child. A Cordis child fiber's
   // registrations are visible only to that child's own descendants, so a tool
   // registered there never reaches agent scopes when the plugin is mounted in
-  // the host domain — the other four tools, registered here, do. The tool
+  // the host domain — the other six tools, registered here, do. The tool
   // therefore checks `ctx.get('attachments')` when it runs and fails with a
   // structured error where no store is mounted, instead of staying invisible
   // everywhere the host-domain mount is the only mount.

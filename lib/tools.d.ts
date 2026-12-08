@@ -1,8 +1,8 @@
 /**
- * The model-facing bilibili_search, bilibili_video, and bilibili_subtitles
- * tools, executing against the plugin provider instance. This module owns
- * the schemas, argument validation, the page-size bound, the transcript
- * cap, result formatting, and presentation only.
+ * The model-facing bilibili_search, bilibili_video, bilibili_subtitles, and
+ * bilibili_playurl tools, executing against the plugin provider instance. This
+ * module owns the schemas, argument validation, the page-size bound, the
+ * transcript cap, result formatting, and presentation only.
  */
 import type { Context } from '@deepseek-ai/cordis';
 import type { GenericCallView, ToolResult } from '@deepseek-ai/dsh-tools';

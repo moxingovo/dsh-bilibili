@@ -192,11 +192,11 @@ describe('provider request handling', () => {
 })
 
 describe('plugin composition', () => {
-  it('registers all five tools on the plugin fiber and executes search end to end', async () => {
+  it('registers all seven tools on the plugin fiber and executes search end to end', async () => {
     const ctx = new Context()
     await (ctx.plugin(SystemPrompt, {})).await()
     await (ctx.plugin(ToolRuntime, {})).await()
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse({ code: 0, message: '', data: { numResults: 1, result: [{ bvid: 'BV1GJ411x7h7', title: 't', author: 'up' }] } }))
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse({ code: 0, message: '', data: { numResults: 1, result: [{ bvid: 'BV1GJ411x7h7', title: 't', author: 'up' }] } }))
     await (ctx.plugin(plugin, {})).await()
     const names = ctx.tools.schemas().map(s => s.name)
     // bilibili_frames belongs to this list: it is registered on the plugin's own
@@ -740,6 +740,185 @@ describe('v0.4.3 audit regressions', () => {
     expect(bootstrapCalls).toBe(1)
     expect(navCalls).toBe(1)
     expect(replyCalls).toBe(3)
+  })
+
+  it('isolates caller AbortSignals during coalesced bootstrap/WBI requests and cancels bootstrap response body', async () => {
+    let bootstrapCalls = 0
+    let navCalls = 0
+    let bootstrapBodyCancelled = false
+    let underlyingBootstrapAborted = false
+    let underlyingNavAborted = false
+
+    // Case 1: first caller aborts mid-flight; sibling caller still completes and bootstrap body is cancelled.
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const u = String(input)
+      const sig = init?.signal
+      if (u.includes('www.bilibili.com')) {
+        bootstrapCalls++
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(resolve, 25)
+          sig?.addEventListener('abort', () => {
+            clearTimeout(timer)
+            underlyingBootstrapAborted = true
+            reject(sig.reason)
+          }, { once: true })
+        })
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('<html>home</html>'))
+          },
+          cancel() {
+            bootstrapBodyCancelled = true
+          },
+        })
+        return new Response(stream, { status: 200, headers: { 'set-cookie': 'buvid3=isolated; Path=/' } })
+      }
+      if (u.includes('/x/web-interface/nav')) {
+        navCalls++
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(resolve, 25)
+          sig?.addEventListener('abort', () => {
+            clearTimeout(timer)
+            underlyingNavAborted = true
+            reject(sig.reason)
+          }, { once: true })
+        })
+        return jsonResponse({
+          code: 0,
+          message: '',
+          data: {
+            wbi_img: {
+              img_url: 'https://i0.hdslb.com/bfs/wbi/' + 'c'.repeat(32) + '.png',
+              sub_url: 'https://i0.hdslb.com/bfs/wbi/' + 'd'.repeat(32) + '.png',
+            },
+          },
+        })
+      }
+      if (u.includes('/x/v2/reply/wbi/main')) {
+        return jsonResponse({ code: 0, message: '', data: { cursor: { all_count: 1, is_end: true }, replies: [] } })
+      }
+      throw new Error('unexpected url: ' + u)
+    })
+
+    const provider = new BilibiliOfficialProvider()
+    const c1 = new AbortController()
+    const c2 = new AbortController()
+    const p1 = provider.comments({ oid: 201 }, c1.signal)
+    const p2 = provider.comments({ oid: 202 }, c2.signal)
+    setTimeout(() => c1.abort(new Error('caller-1-cancelled')), 5)
+
+    await expect(p1).rejects.toThrow('caller-1-cancelled')
+    const r2 = await p2
+    expect(r2.aid).toBe(202)
+    expect(bootstrapCalls).toBe(1)
+    expect(navCalls).toBe(1)
+    expect(bootstrapBodyCancelled).toBe(true)
+    expect(underlyingBootstrapAborted).toBe(false)
+    expect(underlyingNavAborted).toBe(false)
+
+    // Case 2: when EVERY waiter aborts, the shared underlying request is aborted and a later call starts fresh.
+    vi.restoreAllMocks()
+    let navAttempts = 0
+    let firstNavAborted = false
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const u = String(input)
+      const sig = init?.signal
+      if (u.includes('www.bilibili.com')) {
+        return new Response('', { status: 200, headers: { 'set-cookie': 'buvid3=fresh; Path=/' } })
+      }
+      if (u.includes('/x/web-interface/nav')) {
+        navAttempts++
+        if (navAttempts === 1) {
+          return await new Promise<Response>((_resolve, reject) => {
+            sig?.addEventListener('abort', () => {
+              firstNavAborted = true
+              reject(sig.reason)
+            }, { once: true })
+          })
+        }
+        return jsonResponse({
+          code: 0,
+          message: '',
+          data: {
+            wbi_img: {
+              img_url: 'https://i0.hdslb.com/bfs/wbi/' + 'e'.repeat(32) + '.png',
+              sub_url: 'https://i0.hdslb.com/bfs/wbi/' + 'f'.repeat(32) + '.png',
+            },
+          },
+        })
+      }
+      if (u.includes('/x/v2/reply/wbi/main')) {
+        return jsonResponse({ code: 0, message: '', data: { cursor: { all_count: 0, is_end: true }, replies: [] } })
+      }
+      throw new Error('unexpected url: ' + u)
+    })
+
+    const provider2 = new BilibiliOfficialProvider()
+    // Pre-warm bootstrap so both waiters coalesce directly on resolveWbiKeys.
+    const a1 = new AbortController()
+    const a2 = new AbortController()
+    const q1 = provider2.comments({ oid: 301 }, a1.signal)
+    const q2 = provider2.comments({ oid: 302 }, a2.signal)
+    const q1Assert = expect(q1).rejects.toThrow('cancel-a1')
+    const q2Assert = expect(q2).rejects.toThrow('cancel-a2')
+    await new Promise(resolve => setTimeout(resolve, 10))
+    a1.abort(new Error('cancel-a1'))
+    expect(firstNavAborted).toBe(false)
+    a2.abort(new Error('cancel-a2'))
+    await Promise.all([q1Assert, q2Assert])
+    expect(firstNavAborted).toBe(true)
+
+    const recovered = await provider2.comments({ oid: 303 })
+    expect(recovered.aid).toBe(303)
+    expect(navAttempts).toBe(2)
+  })
+
+  it('rejects non-2xx subtitle CDN responses with BILIBILI_REQUEST_FAILED and cancels body', async () => {
+    let cdnBodyCancelled = false
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = String(input)
+      if (u.includes('/x/web-interface/view')) {
+        return jsonResponse({ code: 0, message: '', data: { aid: 1, cid: 42, pages: [{ cid: 42, page: 1, part: 'P1', duration: 60 }] } })
+      }
+      if (u.includes('www.bilibili.com')) {
+        return new Response('', { status: 200, headers: { 'set-cookie': 'buvid3=sub; Path=/' } })
+      }
+      if (u.includes('/x/web-interface/nav')) {
+        return jsonResponse({
+          code: 0,
+          message: '',
+          data: {
+            wbi_img: {
+              img_url: 'https://i0.hdslb.com/bfs/wbi/' + '1'.repeat(32) + '.png',
+              sub_url: 'https://i0.hdslb.com/bfs/wbi/' + '2'.repeat(32) + '.png',
+            },
+          },
+        })
+      }
+      if (u.includes('/x/player/wbi/v2')) {
+        return jsonResponse({
+          code: 0,
+          message: '',
+          data: { subtitle: { subtitles: [{ lan: 'zh-CN', lan_doc: '中文', subtitle_url: 'https://aisubtitle.example/403.json' }] } },
+        })
+      }
+      if (u.includes('aisubtitle.example')) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('<html>403 Forbidden</html>'))
+          },
+          cancel() {
+            cdnBodyCancelled = true
+          },
+        })
+        return new Response(stream, { status: 403 })
+      }
+      throw new Error('unexpected url: ' + u)
+    })
+    const err = await new BilibiliOfficialProvider().subtitles({ bvid: 'BV1GJ411x7h7' }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(BilibiliError)
+    expect((err as BilibiliError).code).toBe('BILIBILI_REQUEST_FAILED')
+    expect(cdnBodyCancelled).toBe(true)
   })
 
   it('has zero static runtime imports of optional peer packages in compiled frames.ts (P0-3) and aligns versions and docs', () => {

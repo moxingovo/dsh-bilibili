@@ -23,7 +23,7 @@
 
 > 非官方社区插件，与 DeepSeek、哔哩哔哩官方均无关。
 >
-> **Harness 兼容性**：**0.4.4** 已在 **DeepSeek Harness 0.2.0-rc.2**、**0.1.7-rc.2** 与 **0.1.6-alpha.2**
+> **Harness 兼容性**：**0.4.5** 已在 **DeepSeek Harness 0.2.0-rc.2**、**0.1.7-rc.2** 与 **0.1.6-alpha.2**
 > （Typert API Gateway）上验证，同一份构建同时服务全线；0.1.0–0.2.x 线同样可用 ——
 > 本插件不使用 0.1.6+ 的 codec API。版本对照见[兼容性](#兼容性)。
 
@@ -151,7 +151,7 @@ cp -r node_modules/dsh-plugin-bilibili/skills/* ~/.dsh/skills/
 
 ```sh
 npm ci
-npm test          # 44 项，完全离线（HTTP 全部 mock）
+npm test          # 46 项，完全离线（HTTP 全部 mock）
 npm run typecheck # 针对已发布的 DeepSeek Harness 包执行
 npm run build
 ```
@@ -172,6 +172,7 @@ lockfile 已锁定可用版本。这是上游 rc 阶段的发布问题，上游�
 
 | 插件版本 | DeepSeek Harness | 说明 |
 |---|---|---|
+| 0.4.5 | **0.2.0-rc.2**、0.1.7-rc.2、0.1.6-alpha.2 | 解耦并发 WBI/bootstrap 去重的共享 `AbortSignal`、释放匿名引导响应体、补齐字幕 CDN 状态码校验、将 `provider.ts` 拆分为 `http.ts`/`parsers.ts`/`provider.ts`、`cookieFile` 改用异步 `readFile`、修正注释格式并移除未使用依赖 `tsdown`（共 46 项单测）。 |
 | 0.4.4 | **0.2.0-rc.2**、0.1.7-rc.2、0.1.6-alpha.2 | 统一 `bilibili_video`/`bilibili_playurl` 的 `bvid` 参数描述；补齐 4 项 P1/P2 回归单测（共 44 项）；修复 npm 默认展示中文页问题并全面同步中英文 README。 |
 | 0.4.3 | **0.2.0-rc.2**、0.1.7-rc.2、0.1.6-alpha.2 | 接入真实 `/x/player/videoshot` 雪碧图、修复弹幕/评论截断与翻页偏移、可选依赖按需动态导入、5 路并发弹幕与 5 分钟缓存、WBI `-352` 自动刷新重试、支持 `av` 号与 `bili2233.cn` 短链。 |
 | 0.4.1–0.4.2 | **0.2.0-rc.2**、0.1.7-rc.2、0.1.6-alpha.2 | 补齐完整浏览器请求头防风控、新增 `cookieFile` 热读取与 `ffmpegPath`/`BILI_FFMPEG`、修复 WBI 签名一致性与短链 SSRF 白名单。 |
@@ -183,7 +184,7 @@ lockfile 已锁定可用版本。这是上游 rc 阶段的发布问题，上游�
 | 0.2.0–0.2.1 | 0.1.0 – 0.1.6 | `bilibili_playurl` 与 `bilibili_frames` 在这一段落地。 |
 | 0.1.x | 0.1.0 线 | 只有 `bilibili_search` / `bilibili_video` / `bilibili_subtitles`。 |
 
-typecheck、build 与全部 44 项离线测试针对 `@deepseek-ai/*@0.2.0-rc.2` 通过。
+typecheck、build 与全部 46 项离线测试针对 `@deepseek-ai/*@0.2.0-rc.2` 通过。
 
 ## 许可证
 

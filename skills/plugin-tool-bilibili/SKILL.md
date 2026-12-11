@@ -5,7 +5,7 @@ description: Use before calling bilibili_search, bilibili_video, bilibili_subtit
 
 # B 站工具套件使用与排查指南（plugin-tool-bilibili）
 
-插件版本：0.4.5（独立插件 `dsh-plugin-bilibili`，已在 DeepSeek Harness 0.2.0-rc.2 / 0.1.7-rc.2 / 0.1.6-alpha.2 上验证）。
+插件版本：0.4.6（独立插件 `dsh-plugin-bilibili`，已针对 DeepSeek Harness 0.3.0-alpha.1 完成类型与离线测试，并在 0.2.2-rc.5 / 0.2.0-rc.2 / 0.1.7-rc.2 / 0.1.6-alpha.2 上验证）。
 
 ## 工具总览（7 个只读工具）
 
@@ -38,6 +38,7 @@ description: Use before calling bilibili_search, bilibili_video, bilibili_subtit
 | `BILIBILI_SUBTITLES_UNAVAILABLE` | 无可用字幕轨。不要重复重试，改用 `bilibili_video` + `bilibili_frames` + 弹幕/评论综合分析，并如实告知用户。 |
 | `BILIBILI_NOT_FOUND` | `-404` 视频不存在或已删除。 |
 | `BILIBILI_FORBIDDEN` / `BILIBILI_PLAYURL_UNAVAILABLE` | `-403` 被拒或无可用 mp4 直链。 |
+| `BILIBILI_FRAMES_UNAVAILABLE` | `bilibili_frames` 不可用（未挂载 `attachments`、模型不支持识图、缺 `ffmpeg`、超 100MB 保护、不支持的图片格式或抽帧无产出）。按提示改用 `mode="auto"`、`bilibili_subtitles` 或配置 `ffmpegPath` / `BILI_FFMPEG`。 |
 | `BILIBILI_BAD_REQUEST` | 参数非法（如无效 BV/av/短链、不存在的分 P `page`）。核对参数后修正。 |
 | `BILIBILI_BAD_RESPONSE` / `BILIBILI_WBI_KEYS_UNAVAILABLE` | 响应非预期 JSON 或未能从 `nav` 提取 WBI 密钥（常见于错误的反代 `baseUrl`）；检查网络或 `baseUrl`。 |
 | `BILIBILI_API_ERROR` | 其它非 0 业务错误码（消息中附带具体 code 与原因），按提示调整请求。 |

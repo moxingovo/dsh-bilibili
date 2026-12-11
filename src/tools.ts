@@ -9,6 +9,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { GenericCallView, ToolResult } from '@deepseek-ai/dsh-tools'
 import { resolveBvidInput } from './links.ts'
+import { BilibiliError } from './types.ts'
 import type {
   BilibiliProviderLike,
   BilibiliSearchOrder,
@@ -35,6 +36,9 @@ const SEARCH_ORDERS: readonly BilibiliSearchOrder[] = ['totalrank', 'click', 'pu
 /** The quality ladder bilibili_playurl accepts. */
 export const PLAYURL_QUALITIES = [16, 32, 48, 64, 80] as const
 
+/** The accepted bvid shape (BV + 10 alphanumerics). */
+export const BVID_PATTERN = new RegExp('^BV[0-9A-Za-z]{10}$')
+
 /** Validated bilibili_playurl arguments. */
 export interface BilibiliPlayUrlArgs {
   bvid: string
@@ -50,13 +54,14 @@ export interface BilibiliPlayUrlArgs {
  */
 export function parsePlayUrlArgs(args: { bvid?: string; cid?: number; page?: number; qn?: number }): BilibiliPlayUrlArgs {
   const bvid = args.bvid?.trim() ?? ''
-  if (bvid.length === 0) throw new Error('bvid must be a non-empty string')
+  if (bvid.length === 0) throw new BilibiliError('bvid must be a non-empty string', 'BILIBILI_BAD_REQUEST')
+  if (!BVID_PATTERN.test(bvid)) throw new BilibiliError('bvid must look like BV followed by 10 letters or digits (e.g. BV1GJ411x7h7)', 'BILIBILI_BAD_REQUEST')
   const qn = args.qn ?? 64
   if (!PLAYURL_QUALITIES.includes(qn as (typeof PLAYURL_QUALITIES)[number])) {
-    throw new Error('qn must be one of ' + PLAYURL_QUALITIES.join(', '))
+    throw new BilibiliError('qn must be one of ' + PLAYURL_QUALITIES.join(', '), 'BILIBILI_BAD_REQUEST')
   }
-  if (args.cid !== undefined && (!Number.isInteger(args.cid) || args.cid < 1)) throw new Error('cid must be a positive integer')
-  if (args.page !== undefined && (!Number.isInteger(args.page) || args.page < 1)) throw new Error('page must be a positive integer')
+  if (args.cid !== undefined && (!Number.isInteger(args.cid) || args.cid < 1)) throw new BilibiliError('cid must be a positive integer', 'BILIBILI_BAD_REQUEST')
+  if (args.page !== undefined && (!Number.isInteger(args.page) || args.page < 1)) throw new BilibiliError('page must be a positive integer', 'BILIBILI_BAD_REQUEST')
   return {
     bvid,
     qn,
@@ -85,16 +90,16 @@ export function parseSearchArgs(
   args: { keyword: string; page?: number; pageSize?: number; order?: string },
   maxPageSize: number,
 ): BilibiliSearchArgs {
-  if (args.keyword.trim().length === 0) throw new Error('keyword must be a non-empty string')
+  if (args.keyword.trim().length === 0) throw new BilibiliError('keyword must be a non-empty string', 'BILIBILI_BAD_REQUEST')
   const page = args.page ?? 1
   const pageSize = args.pageSize ?? BILIBILI_SEARCH_DEFAULT_PAGE_SIZE
-  if (!Number.isInteger(page) || page < 1) throw new Error('page must be a positive integer')
-  if (!Number.isInteger(pageSize) || pageSize < 1) throw new Error('pageSize must be a positive integer')
-  if (pageSize > maxPageSize) throw new Error('pageSize exceeds the maximum of ' + String(maxPageSize))
+  if (!Number.isInteger(page) || page < 1) throw new BilibiliError('page must be a positive integer', 'BILIBILI_BAD_REQUEST')
+  if (!Number.isInteger(pageSize) || pageSize < 1) throw new BilibiliError('pageSize must be a positive integer', 'BILIBILI_BAD_REQUEST')
+  if (pageSize > maxPageSize) throw new BilibiliError('pageSize exceeds the maximum of ' + String(maxPageSize), 'BILIBILI_BAD_REQUEST')
   const order = args.order === undefined
     ? undefined
     : SEARCH_ORDERS.includes(args.order as BilibiliSearchOrder) ? args.order as BilibiliSearchOrder : undefined
-  if (args.order !== undefined && order === undefined) throw new Error('order must be one of ' + SEARCH_ORDERS.join(', '))
+  if (args.order !== undefined && order === undefined) throw new BilibiliError('order must be one of ' + SEARCH_ORDERS.join(', '), 'BILIBILI_BAD_REQUEST')
   return { keyword: args.keyword.trim(), page, pageSize, ...order === undefined ? {} : { order } }
 }
 
@@ -149,6 +154,7 @@ export function presentSearchResult(_args: unknown, _result: ToolResult): undefi
 export function applyBilibiliSearchTool(ctx: Context, service: BilibiliProviderLike, maxPageSize: number, timeoutMs: number): void {
   ctx.tools.register(defineTool({
     name: 'bilibili_search',
+    host: 'independent',
     description: 'Search bilibili.com for videos by keyword. Returns matching videos with bvid, title, uploader, play count, duration, and publish date. Use bilibili_video for full metadata and bilibili_subtitles for the transcript of a specific result.',
     parameters: {
       keyword: { type: 'string', required: true, description: 'The search keyword.' },
@@ -206,9 +212,6 @@ export function applyBilibiliSearchTool(ctx: Context, service: BilibiliProviderL
   }))
 }
 
-/** The accepted bvid shape (BV + 10 alphanumerics). */
-export const BVID_PATTERN = new RegExp('^BV[0-9A-Za-z]{10}$')
-
 /**
  * Validate the bvid against the canonical BV format.
  * @param args - the schema-validated bilibili_video arguments.
@@ -216,8 +219,8 @@ export const BVID_PATTERN = new RegExp('^BV[0-9A-Za-z]{10}$')
  */
 export function parseVideoArgs(args: { bvid: string }): { bvid: string } {
   const bvid = args.bvid.trim()
-  if (bvid.length === 0) throw new Error('bvid must be a non-empty string')
-  if (!BVID_PATTERN.test(bvid)) throw new Error('bvid must look like BV followed by 10 letters or digits (e.g. BV1GJ411x7h7)')
+  if (bvid.length === 0) throw new BilibiliError('bvid must be a non-empty string', 'BILIBILI_BAD_REQUEST')
+  if (!BVID_PATTERN.test(bvid)) throw new BilibiliError('bvid must look like BV followed by 10 letters or digits (e.g. BV1GJ411x7h7)', 'BILIBILI_BAD_REQUEST')
   return { bvid }
 }
 
@@ -274,6 +277,7 @@ export function presentVideoResult(_args: unknown, _result: ToolResult): undefin
 export function applyBilibiliVideoTool(ctx: Context, service: BilibiliProviderLike, timeoutMs: number): void {
   ctx.tools.register(defineTool({
     name: 'bilibili_video',
+    host: 'independent',
     description: 'Fetch full metadata for one bilibili video by bvid: title, uploader, counts, publish date, description, and multi-part pages.',
     parameters: {
       bvid: { type: 'string', required: true, description: 'The video BV/av id or share link (e.g. BV1GJ411x7h7).' },
@@ -376,13 +380,13 @@ export function parseSubtitleArgs(args: {
   offset?: number
 } {
   const bvid = args.bvid.trim()
-  if (bvid.length === 0) throw new Error('bvid must be a non-empty string')
-  if (!BVID_PATTERN.test(bvid)) throw new Error('bvid must look like BV followed by 10 letters or digits (e.g. BV1GJ411x7h7)')
-  if (args.cid !== undefined && (!Number.isInteger(args.cid) || args.cid < 1)) throw new Error('cid must be a positive integer')
-  if (args.page !== undefined && (!Number.isInteger(args.page) || args.page < 1)) throw new Error('page must be a positive integer')
-  if (args.offset !== undefined && (!Number.isInteger(args.offset) || args.offset < 0)) throw new Error('offset must be a non-negative integer')
+  if (bvid.length === 0) throw new BilibiliError('bvid must be a non-empty string', 'BILIBILI_BAD_REQUEST')
+  if (!BVID_PATTERN.test(bvid)) throw new BilibiliError('bvid must look like BV followed by 10 letters or digits (e.g. BV1GJ411x7h7)', 'BILIBILI_BAD_REQUEST')
+  if (args.cid !== undefined && (!Number.isInteger(args.cid) || args.cid < 1)) throw new BilibiliError('cid must be a positive integer', 'BILIBILI_BAD_REQUEST')
+  if (args.page !== undefined && (!Number.isInteger(args.page) || args.page < 1)) throw new BilibiliError('page must be a positive integer', 'BILIBILI_BAD_REQUEST')
+  if (args.offset !== undefined && (!Number.isInteger(args.offset) || args.offset < 0)) throw new BilibiliError('offset must be a non-negative integer', 'BILIBILI_BAD_REQUEST')
   const language = args.language === undefined ? undefined : args.language.trim()
-  if (language !== undefined && language.length === 0) throw new Error('language must be a non-empty string')
+  if (language !== undefined && language.length === 0) throw new BilibiliError('language must be a non-empty string', 'BILIBILI_BAD_REQUEST')
   return {
     bvid,
     ...args.cid === undefined ? {} : { cid: args.cid },
@@ -470,6 +474,7 @@ export function presentSubtitleResult(_args: unknown, _result: ToolResult): unde
 export function applyBilibiliSubtitleTool(ctx: Context, service: BilibiliProviderLike, maxChars: number, timeoutMs: number): void {
   ctx.tools.register(defineTool({
     name: 'bilibili_subtitles',
+    host: 'independent',
     description: 'Fetch one bilibili video\'s subtitle transcript by bvid (supports multi-part videos via page or cid, and optional [mm:ss] timestamps). Returns the merged cue text (language, cue count, and truncation flag included). Videos without an accessible track fail with a structured error.',
     parameters: {
       bvid: { type: 'string', required: true, description: 'The video BV/av id or share link (e.g. BV1GJ411x7h7).' },
@@ -518,6 +523,7 @@ export function applyBilibiliSubtitleTool(ctx: Context, service: BilibiliProvide
 export function applyBilibiliPlayUrlTool(ctx: Context, service: BilibiliProviderLike, timeoutMs: number): void {
   ctx.tools.register(defineTool({
     name: 'bilibili_playurl',
+    host: 'independent',
     description: 'Fetch the direct mp4 play URL for one bilibili video by bvid (supports multi-part videos via page or cid). Returns the stream URL, the granted quality, and the encoded size. Use for downloads or frame extraction; higher qualities require a logged-in cookie.',
     parameters: {
       bvid: { type: 'string', required: true, description: 'The video BV/av id or share link (e.g. BV1GJ411x7h7).' },

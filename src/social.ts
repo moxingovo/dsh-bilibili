@@ -12,6 +12,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { GenericCallView, ToolResult } from '@deepseek-ai/dsh-tools'
 import { resolveBvidInput } from './links.ts'
+import { BVID_PATTERN } from './tools.ts'
+import { BilibiliError } from './types.ts'
 import type {
   BilibiliComment,
   BilibiliCommentReply,
@@ -85,23 +87,24 @@ export function parseDanmakuArgs(args: {
   mode?: number
 }): BilibiliDanmakuArgs {
   const bvid = args.bvid?.trim() ?? ''
-  if (bvid.length === 0) throw new Error('bvid must be a non-empty string')
-  if (args.cid !== undefined && (!Number.isInteger(args.cid) || args.cid < 1)) throw new Error('cid must be a positive integer')
-  if (args.page !== undefined && (!Number.isInteger(args.page) || args.page < 1)) throw new Error('page must be a positive integer')
+  if (bvid.length === 0) throw new BilibiliError('bvid must be a non-empty string', 'BILIBILI_BAD_REQUEST')
+  if (!BVID_PATTERN.test(bvid)) throw new BilibiliError('bvid must look like BV followed by 10 letters or digits (e.g. BV1GJ411x7h7)', 'BILIBILI_BAD_REQUEST')
+  if (args.cid !== undefined && (!Number.isInteger(args.cid) || args.cid < 1)) throw new BilibiliError('cid must be a positive integer', 'BILIBILI_BAD_REQUEST')
+  if (args.page !== undefined && (!Number.isInteger(args.page) || args.page < 1)) throw new BilibiliError('page must be a positive integer', 'BILIBILI_BAD_REQUEST')
   const offset = args.offset ?? 0
-  if (!Number.isInteger(offset) || offset < 0) throw new Error('offset must be a non-negative integer')
+  if (!Number.isInteger(offset) || offset < 0) throw new BilibiliError('offset must be a non-negative integer', 'BILIBILI_BAD_REQUEST')
   const limit = args.limit ?? BILIBILI_DANMAKU_DEFAULT_LIMIT
   if (!Number.isInteger(limit) || limit < 1 || limit > BILIBILI_DANMAKU_MAX_LIMIT) {
-    throw new Error('limit must be an integer between 1 and ' + String(BILIBILI_DANMAKU_MAX_LIMIT))
+    throw new BilibiliError('limit must be an integer between 1 and ' + String(BILIBILI_DANMAKU_MAX_LIMIT), 'BILIBILI_BAD_REQUEST')
   }
   const timeFrom = args.timeFrom
   const timeTo = args.timeTo
-  if (timeFrom !== undefined && (!Number.isFinite(timeFrom) || timeFrom < 0)) throw new Error('timeFrom must be a non-negative number')
-  if (timeTo !== undefined && (!Number.isFinite(timeTo) || timeTo < 0)) throw new Error('timeTo must be a non-negative number')
-  if (timeFrom !== undefined && timeTo !== undefined && timeTo < timeFrom) throw new Error('timeTo must be >= timeFrom')
+  if (timeFrom !== undefined && (!Number.isFinite(timeFrom) || timeFrom < 0)) throw new BilibiliError('timeFrom must be a non-negative number', 'BILIBILI_BAD_REQUEST')
+  if (timeTo !== undefined && (!Number.isFinite(timeTo) || timeTo < 0)) throw new BilibiliError('timeTo must be a non-negative number', 'BILIBILI_BAD_REQUEST')
+  if (timeFrom !== undefined && timeTo !== undefined && timeTo < timeFrom) throw new BilibiliError('timeTo must be >= timeFrom', 'BILIBILI_BAD_REQUEST')
   const mode = args.mode
   if (mode !== undefined && !DANMAKU_MODES.includes(mode as (typeof DANMAKU_MODES)[number])) {
-    throw new Error('mode must be one of ' + DANMAKU_MODES.join(', '))
+    throw new BilibiliError('mode must be one of ' + DANMAKU_MODES.join(', '), 'BILIBILI_BAD_REQUEST')
   }
   const keyword = args.keyword?.trim()
   return {
@@ -245,14 +248,15 @@ export function parseCommentsArgs(args: {
   repliesLimit?: number
 }): BilibiliCommentsArgs {
   const bvid = args.bvid?.trim() ?? ''
-  if (bvid.length === 0) throw new Error('bvid must be a non-empty string')
+  if (bvid.length === 0) throw new BilibiliError('bvid must be a non-empty string', 'BILIBILI_BAD_REQUEST')
+  if (!BVID_PATTERN.test(bvid)) throw new BilibiliError('bvid must look like BV followed by 10 letters or digits (e.g. BV1GJ411x7h7)', 'BILIBILI_BAD_REQUEST')
   const mode = args.mode === undefined ? 'hot' : args.mode
-  if (mode !== 'hot' && mode !== 'time') throw new Error('mode must be hot or time')
+  if (mode !== 'hot' && mode !== 'time') throw new BilibiliError('mode must be hot or time', 'BILIBILI_BAD_REQUEST')
   const page = args.page ?? 1
-  if (!Number.isInteger(page) || page < 1) throw new Error('page must be a positive integer')
+  if (!Number.isInteger(page) || page < 1) throw new BilibiliError('page must be a positive integer', 'BILIBILI_BAD_REQUEST')
   const repliesLimit = args.repliesLimit ?? 3
   if (!Number.isInteger(repliesLimit) || repliesLimit < 0 || repliesLimit > 20) {
-    throw new Error('repliesLimit must be an integer between 0 and 20')
+    throw new BilibiliError('repliesLimit must be an integer between 0 and 20', 'BILIBILI_BAD_REQUEST')
   }
   const root = args.root?.trim()
   const offset = args.offset?.trim()
@@ -354,6 +358,7 @@ export function commentsValue(
 export function applyBilibiliDanmakuTool(ctx: Context, service: BilibiliProviderLike, timeoutMs: number): void {
   ctx.tools.register(defineTool({
     name: 'bilibili_danmaku',
+    host: 'independent',
     description: 'Read the full danmaku (bullet comments) of one bilibili video page. Returns every line of the page as time-ordered text, with total/matched counts and the most repeated lines; use offset/limit to page through large videos, and timeFrom/timeTo/keyword/mode to filter. Read-only.',
     parameters: {
       bvid: { type: 'string', required: true, description: 'The video BV/av id or share link (e.g. BV1GJ411x7h7).' },
@@ -412,6 +417,7 @@ export function applyBilibiliDanmakuTool(ctx: Context, service: BilibiliProvider
 export function applyBilibiliCommentsTool(ctx: Context, service: BilibiliProviderLike, timeoutMs: number): void {
   ctx.tools.register(defineTool({
     name: 'bilibili_comments',
+    host: 'independent',
     description: 'Read the comment area of one bilibili video. Without root: returns one page of top-level comments (including pinned uploader comments on page 1, sort hot/time) with like counts and reply counts; pass the returned offset to walk every page. With root (a comment rpid): returns the replies of that comment, page by page. Read-only.',
     parameters: {
       bvid: { type: 'string', required: true, description: 'The video BV/av id or share link (e.g. BV1GJ411x7h7).' },

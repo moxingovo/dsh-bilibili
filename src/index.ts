@@ -198,7 +198,9 @@ export function apply(ctx: Context, config: Config): void {
   ctx.systemPrompt.section({
     name: 'tool:bilibili',
     order: 111,
+    interpolate: false,
     text: GUIDANCE,
+    retirement: 'The Bilibili tools are no longer available. Their guidance no longer applies.',
   })
   applyBilibiliSearchTool(ctx, provider, resolved.searchMaxPageSize, resolved.timeoutMs)
   applyBilibiliVideoTool(ctx, provider, resolved.timeoutMs)

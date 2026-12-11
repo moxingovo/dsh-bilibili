@@ -23,8 +23,8 @@
 
 > 非官方社区插件，与 DeepSeek、哔哩哔哩官方均无关。
 >
-> **Harness 兼容性**：**0.4.5** 已在 **DeepSeek Harness 0.2.0-rc.2**、**0.1.7-rc.2** 与 **0.1.6-alpha.2**
-> （Typert API Gateway）上验证，同一份构建同时服务全线；0.1.0–0.2.x 线同样可用 ——
+> **Harness 兼容性**：**0.4.6** 已针对 **DeepSeek Harness 0.3.0-alpha.1** 完成类型检查与全量离线测试，并已在 **0.2.2-rc.5**、**0.2.0-rc.2**、**0.1.7-rc.2** 与 **0.1.6-alpha.2**
+> （Typert API Gateway）上验证，同一份构建同时服务全线；0.1.0–0.3.x 线同样可用 ——
 > 本插件不使用 0.1.6+ 的 codec API。版本对照见[兼容性](#兼容性)。
 
 ## 安装
@@ -101,6 +101,7 @@ BILIBILI_SESSDATA=<你的裸 token>
 | `BILIBILI_BAD_REQUEST` | 参数非法（如无效 BV/av/短链、缺少 bvid/oid 或分 P 序号 `page` 越界）。 |
 | `BILIBILI_SUBTITLES_UNAVAILABLE` | 无可访问字幕轨，或字幕体为空。 |
 | `BILIBILI_PLAYURL_UNAVAILABLE` | 该视频没有可用 mp4 直链。 |
+| `BILIBILI_FRAMES_UNAVAILABLE` | `bilibili_frames` 无法在当前环境或模式下运行（未挂载 `attachments`、当前模型未声明图片输入、缺少 `ffmpeg`、视频流超过 100MB 保护、图片格式不受支持或抽帧无产出）。 |
 | `BILIBILI_REDIRECT_REFUSED` | 出现重定向被拒 —— 凭据与 SSRF 安全保护生效。 |
 | `BILIBILI_BAD_RESPONSE` | 非 JSON 响应，或信封缺 `code` 字段。 |
 | `BILIBILI_API_ERROR` | 信封 `code` 非 0 且不属于上面这些具体映射。 |
@@ -147,11 +148,11 @@ cp -r node_modules/dsh-plugin-bilibili/skills/* ~/.dsh/skills/
 
 ## 开发
 
-需要 Node 22 或更新：
+需要 Node 24 或更新（DSH 0.3.0+ 要求 Node `^24.22.3 || >=26.13.1`）：
 
 ```sh
 npm ci
-npm test          # 46 项，完全离线（HTTP 全部 mock）
+npm test          # 49 项，完全离线（HTTP 全部 mock）
 npm run typecheck # 针对已发布的 DeepSeek Harness 包执行
 npm run build
 ```
@@ -172,19 +173,20 @@ lockfile 已锁定可用版本。这是上游 rc 阶段的发布问题，上游�
 
 | 插件版本 | DeepSeek Harness | 说明 |
 |---|---|---|
-| 0.4.5 | **0.2.0-rc.2**、0.1.7-rc.2、0.1.6-alpha.2 | 解耦并发 WBI/bootstrap 去重的共享 `AbortSignal`、释放匿名引导响应体、补齐字幕 CDN 状态码校验、将 `provider.ts` 拆分为 `http.ts`/`parsers.ts`/`provider.ts`、`cookieFile` 改用异步 `readFile`、修正注释格式并移除未使用依赖 `tsdown`（共 46 项单测）。 |
-| 0.4.4 | **0.2.0-rc.2**、0.1.7-rc.2、0.1.6-alpha.2 | 统一 `bilibili_video`/`bilibili_playurl` 的 `bvid` 参数描述；补齐 4 项 P1/P2 回归单测（共 44 项）；修复 npm 默认展示中文页问题并全面同步中英文 README。 |
-| 0.4.3 | **0.2.0-rc.2**、0.1.7-rc.2、0.1.6-alpha.2 | 接入真实 `/x/player/videoshot` 雪碧图、修复弹幕/评论截断与翻页偏移、可选依赖按需动态导入、5 路并发弹幕与 5 分钟缓存、WBI `-352` 自动刷新重试、支持 `av` 号与 `bili2233.cn` 短链。 |
-| 0.4.1–0.4.2 | **0.2.0-rc.2**、0.1.7-rc.2、0.1.6-alpha.2 | 补齐完整浏览器请求头防风控、新增 `cookieFile` 热读取与 `ffmpegPath`/`BILI_FFMPEG`、修复 WBI 签名一致性与短链 SSRF 白名单。 |
-| 0.4.0 | **0.2.0-rc.2**、0.1.7-rc.2、0.1.6-alpha.2 | 全链路多 P 支持、字幕时间戳、抽帧 480P 与 100MB 保护，技能合并精简为单份 `plugin-tool-bilibili`。 |
-| 0.3.0 | **0.2.0-rc.2**、0.1.7-rc.2、0.1.6-alpha.2 | 新增 `bilibili_danmaku`（protobuf 分段弹幕）与 `bilibili_comments`（WBI 游标评论与楼中楼）。 |
-| 0.2.4 | **0.2.0-rc.2**、0.1.7-rc.2、0.1.6-alpha.2 | 在 DSH 0.2.0-rc.2（官方桌面端内置运行时）上验证通过，`devDependencies` 指向 `@deepseek-ai/*@0.2.0-rc.2`。 |
+| 0.4.6 | **0.3.0-alpha.1**、0.2.2-rc.5、0.2.0-rc.2、0.1.7-rc.2、0.1.6-alpha.2 | 全部 7 个工具声明 `host: 'independent'`（补齐 `setHosts` 远端主机测试）、系统提示词补充 `retirement` 与 `interpolate: false`（补齐卸载退役测试）、统一全部工具入口（`BVID_PATTERN` + `BILIBILI_BAD_REQUEST`）与 `frames.ts` 结构化错误（`BILIBILI_FRAMES_UNAVAILABLE`）、升级依赖及 `ci.yml`/`release.yml` 至 `0.3.0-alpha.1` 与 Node 24（共 49 项单测）。 |
+| 0.4.5 | 0.2.0-rc.2、0.1.7-rc.2、0.1.6-alpha.2 | 解耦并发 WBI/bootstrap 去重的共享 `AbortSignal`、释放匿名引导响应体、补齐字幕 CDN 状态码校验、将 `provider.ts` 拆分为 `http.ts`/`parsers.ts`/`provider.ts`、`cookieFile` 改用异步 `readFile`、修正注释格式并移除未使用依赖 `tsdown`（共 46 项单测）。 |
+| 0.4.4 | 0.2.0-rc.2、0.1.7-rc.2、0.1.6-alpha.2 | 统一 `bilibili_video`/`bilibili_playurl` 的 `bvid` 参数描述；补齐 4 项 P1/P2 回归单测（共 44 项）；修复 npm 默认展示中文页问题并全面同步中英文 README。 |
+| 0.4.3 | 0.2.0-rc.2、0.1.7-rc.2、0.1.6-alpha.2 | 接入真实 `/x/player/videoshot` 雪碧图、修复弹幕/评论截断与翻页偏移、可选依赖按需动态导入、5 路并发弹幕与 5 分钟缓存、WBI `-352` 自动刷新重试、支持 `av` 号与 `bili2233.cn` 短链。 |
+| 0.4.1–0.4.2 | 0.2.0-rc.2、0.1.7-rc.2、0.1.6-alpha.2 | 补齐完整浏览器请求头防风控、新增 `cookieFile` 热读取与 `ffmpegPath`/`BILI_FFMPEG`、修复 WBI 签名一致性与短链 SSRF 白名单。 |
+| 0.4.0 | 0.2.0-rc.2、0.1.7-rc.2、0.1.6-alpha.2 | 全链路多 P 支持、字幕时间戳、抽帧 480P 与 100MB 保护，技能合并精简为单份 `plugin-tool-bilibili`。 |
+| 0.3.0 | 0.2.0-rc.2、0.1.7-rc.2、0.1.6-alpha.2 | 新增 `bilibili_danmaku`（protobuf 分段弹幕）与 `bilibili_comments`（WBI 游标评论与楼中楼）。 |
+| 0.2.4 | 0.2.0-rc.2、0.1.7-rc.2、0.1.6-alpha.2 | 在 DSH 0.2.0-rc.2（官方桌面端内置运行时）上验证通过，`devDependencies` 指向 `@deepseek-ai/*@0.2.0-rc.2`。 |
 | 0.2.3 | 0.1.7-rc.2、0.1.6-alpha.2 | `bilibili_frames` 声明自有的 `bilibili-frames` 消息来源 kind；一份构建两条线通用。 |
 | 0.2.2 | 0.1.6-alpha.2 | 已验证，无需改代码（本插件不使用 typert codec API）。 |
 | 0.2.0–0.2.1 | 0.1.0 – 0.1.6 | `bilibili_playurl` 与 `bilibili_frames` 在这一段落地。 |
 | 0.1.x | 0.1.0 线 | 只有 `bilibili_search` / `bilibili_video` / `bilibili_subtitles`。 |
 
-typecheck、build 与全部 46 项离线测试针对 `@deepseek-ai/*@0.2.0-rc.2` 通过。
+typecheck、build 与全部 49 项离线测试针对 `@deepseek-ai/*@0.3.0-alpha.1` 通过。
 
 ## 许可证
 

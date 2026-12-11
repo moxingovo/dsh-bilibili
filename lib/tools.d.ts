@@ -18,6 +18,8 @@ export interface BilibiliSearchArgs {
 }
 /** The quality ladder bilibili_playurl accepts. */
 export declare const PLAYURL_QUALITIES: readonly [16, 32, 48, 64, 80];
+/** The accepted bvid shape (BV + 10 alphanumerics). */
+export declare const BVID_PATTERN: RegExp;
 /** Validated bilibili_playurl arguments. */
 export interface BilibiliPlayUrlArgs {
     bvid: string;
@@ -80,8 +82,6 @@ export declare function presentSearchResult(_args: unknown, _result: ToolResult)
  * @param timeoutMs - the cooperative tool-call budget (ms).
  */
 export declare function applyBilibiliSearchTool(ctx: Context, service: BilibiliProviderLike, maxPageSize: number, timeoutMs: number): void;
-/** The accepted bvid shape (BV + 10 alphanumerics). */
-export declare const BVID_PATTERN: RegExp;
 /**
  * Validate the bvid against the canonical BV format.
  * @param args - the schema-validated bilibili_video arguments.

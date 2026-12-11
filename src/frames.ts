@@ -29,6 +29,8 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { GenericCallView, ToolExecution, ToolResult } from '@deepseek-ai/dsh-tools'
 import { resolveBvidInput } from './links.ts'
 import { BILIBILI_DEFAULT_REQUEST_TIMEOUT_MS, BILIBILI_DEFAULT_USER_AGENT, browserHeaders } from './provider.ts'
+import { BVID_PATTERN } from './tools.ts'
+import { BilibiliError } from './types.ts'
 import type { BilibiliProviderLike } from './types.ts'
 
 declare module '@deepseek-ai/dsh-llm' {
@@ -132,20 +134,21 @@ export function parseFramesArgs(args: {
   endSec?: number
 }): BilibiliFramesArgs {
   const bvid = args.bvid?.trim() ?? ''
-  if (bvid.length === 0) throw new Error('bvid must be a non-empty string')
+  if (bvid.length === 0) throw new BilibiliError('bvid must be a non-empty string', 'BILIBILI_BAD_REQUEST')
+  if (!BVID_PATTERN.test(bvid)) throw new BilibiliError('bvid must look like BV followed by 10 letters or digits (e.g. BV1GJ411x7h7)', 'BILIBILI_BAD_REQUEST')
   const mode = args.mode === undefined ? 'auto' : args.mode
   if (!FRAME_MODES.includes(mode as BilibiliFrameMode)) {
-    throw new Error('mode must be one of ' + FRAME_MODES.join(', '))
+    throw new BilibiliError('mode must be one of ' + FRAME_MODES.join(', '), 'BILIBILI_BAD_REQUEST')
   }
   const count = args.count ?? BILIBILI_FRAMES_DEFAULT_COUNT
   if (!Number.isInteger(count) || count < 1 || count > BILIBILI_FRAMES_MAX_COUNT) {
-    throw new Error('count must be an integer between 1 and ' + String(BILIBILI_FRAMES_MAX_COUNT))
+    throw new BilibiliError('count must be an integer between 1 and ' + String(BILIBILI_FRAMES_MAX_COUNT), 'BILIBILI_BAD_REQUEST')
   }
-  if (args.cid !== undefined && (!Number.isInteger(args.cid) || args.cid < 1)) throw new Error('cid must be a positive integer')
-  if (args.page !== undefined && (!Number.isInteger(args.page) || args.page < 1)) throw new Error('page must be a positive integer')
-  if (args.startSec !== undefined && (!Number.isFinite(args.startSec) || args.startSec < 0)) throw new Error('startSec must be a non-negative number')
-  if (args.endSec !== undefined && (!Number.isFinite(args.endSec) || args.endSec < 0)) throw new Error('endSec must be a non-negative number')
-  if (args.startSec !== undefined && args.endSec !== undefined && args.endSec <= args.startSec) throw new Error('endSec must be greater than startSec')
+  if (args.cid !== undefined && (!Number.isInteger(args.cid) || args.cid < 1)) throw new BilibiliError('cid must be a positive integer', 'BILIBILI_BAD_REQUEST')
+  if (args.page !== undefined && (!Number.isInteger(args.page) || args.page < 1)) throw new BilibiliError('page must be a positive integer', 'BILIBILI_BAD_REQUEST')
+  if (args.startSec !== undefined && (!Number.isFinite(args.startSec) || args.startSec < 0)) throw new BilibiliError('startSec must be a non-negative number', 'BILIBILI_BAD_REQUEST')
+  if (args.endSec !== undefined && (!Number.isFinite(args.endSec) || args.endSec < 0)) throw new BilibiliError('endSec must be a non-negative number', 'BILIBILI_BAD_REQUEST')
+  if (args.startSec !== undefined && args.endSec !== undefined && args.endSec <= args.startSec) throw new BilibiliError('endSec must be greater than startSec', 'BILIBILI_BAD_REQUEST')
   return {
     bvid,
     mode: mode as BilibiliFrameMode,
@@ -173,11 +176,11 @@ async function assertImageCapableRoute(ctx: Context, exec: ToolExecution): Promi
   const model = routed?.model ?? exec.agent?.options.model
   const llm = ctx.get('llm') as LlmRuntime | undefined
   if (provider === undefined || model === undefined || llm === undefined) {
-    throw new Error('bilibili_frames: the current model route could not be resolved')
+    throw new BilibiliError('bilibili_frames: the current model route could not be resolved', 'BILIBILI_FRAMES_UNAVAILABLE')
   }
   const active = await llm.resolveModelInfo(provider, model, exec.signal)
   if (active.inputModalities === undefined || !active.inputModalities.includes('image')) {
-    throw new Error('bilibili_frames: model "' + model + '" does not declare image input; switch to an image-capable model or use bilibili_subtitles')
+    throw new BilibiliError('bilibili_frames: model "' + model + '" does not declare image input; switch to an image-capable model or use bilibili_subtitles', 'BILIBILI_FRAMES_UNAVAILABLE')
   }
 }
 
@@ -195,7 +198,7 @@ function runCommand(command: string, args: readonly string[], signal?: AbortSign
     child.on('close', (code) => {
       signal?.removeEventListener('abort', abort)
       if (code === 0) resolve(stdout)
-      else reject(new Error('command failed (' + String(code) + '): ' + stderr.trim().slice(-500)))
+      else reject(new BilibiliError('command failed (' + String(code) + '): ' + stderr.trim().slice(-500), 'BILIBILI_FRAMES_UNAVAILABLE'))
     })
   })
 }
@@ -235,18 +238,19 @@ export async function downloadVideoToFile(
   })
   if (!response.ok) {
     void response.body?.cancel()
-    throw new Error('download failed (HTTP ' + String(response.status) + ')')
+    throw new BilibiliError('download failed (HTTP ' + String(response.status) + ')', 'BILIBILI_REQUEST_FAILED')
   }
   const declaredLen = Number(response.headers.get('content-length'))
   if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
     void response.body?.cancel()
-    throw new Error(
+    throw new BilibiliError(
       'bilibili_frames: video stream is ' + (declaredLen / 1024 / 1024).toFixed(1) +
       ' MB, exceeding the ' + (maxBytes / 1024 / 1024).toFixed(1) + ' MB extract guard; use mode=auto or narrow [startSec, endSec]',
+      'BILIBILI_FRAMES_UNAVAILABLE',
     )
   }
   if (response.body === null) {
-    throw new Error('download failed: empty response body')
+    throw new BilibiliError('download failed: empty response body', 'BILIBILI_REQUEST_FAILED')
   }
   const fh = await open(destPath, 'w')
   const reader = response.body.getReader()
@@ -259,15 +263,16 @@ export async function downloadVideoToFile(
       received += value.byteLength
       if (received > maxBytes) {
         await reader.cancel().catch(() => undefined)
-        throw new Error(
+        throw new BilibiliError(
           'bilibili_frames: downloaded stream exceeded the ' + (maxBytes / 1024 / 1024).toFixed(1) +
           ' MB extract guard; use mode=auto instead',
+          'BILIBILI_FRAMES_UNAVAILABLE',
         )
       }
       let offset = 0
       while (offset < value.byteLength) {
         const { bytesWritten } = await fh.write(value, offset, value.byteLength - offset)
-        if (bytesWritten <= 0) throw new Error('download failed: zero bytes written to disk')
+        if (bytesWritten <= 0) throw new BilibiliError('download failed: zero bytes written to disk', 'BILIBILI_REQUEST_FAILED')
         offset += bytesWritten
       }
     }
@@ -350,6 +355,7 @@ function framesContent(value: BilibiliFramesValue): ContentBlock[] {
 export function applyBilibiliFramesTool(ctx: Context, service: BilibiliProviderLike, timeoutMs: number, options: BilibiliFramesOptions = {}): void {
   ctx.tools.register(defineTool({
     name: 'bilibili_frames',
+    host: 'independent',
     description: 'Sample frames of one bilibili video (supports multi-part via page/cid) and return them as images so you can see the actual footage. Requires the current model to accept image input. auto mode fetches the /x/player/videoshot preview sprite grid with timestamps (falling back to the cover); extract mode downloads a compact 480P stream (<=100MB guard) and extracts frames with ffmpeg, optionally within [startSec, endSec].',
     parameters: {
       bvid: { type: 'string', required: true, description: 'The video BV/av id or share link.' },
@@ -404,7 +410,7 @@ export function applyBilibiliFramesTool(ctx: Context, service: BilibiliProviderL
       await assertImageCapableRoute(ctx, exec)
       const attachments = ctx.get('attachments') as AttachmentsLike | undefined
       if (attachments === undefined) {
-        throw new Error('bilibili_frames: no attachment service is mounted')
+        throw new BilibiliError('bilibili_frames: no attachment service is mounted in this scope', 'BILIBILI_FRAMES_UNAVAILABLE')
       }
       const detail = await service.video({ bvid: input.bvid }, exec.signal)
       let targetCid = detail.cid
@@ -415,7 +421,7 @@ export function applyBilibiliFramesTool(ctx: Context, service: BilibiliProviderL
       } else if (input.page !== undefined) {
         const matched = detail.pages.find(p => p.page === input.page)
         if (matched === undefined) {
-          throw new Error('bilibili_frames: part page=' + String(input.page) + ' not found (total parts: ' + String(detail.pages.length) + ')')
+          throw new BilibiliError('bilibili_frames: part page=' + String(input.page) + ' not found (total parts: ' + String(detail.pages.length) + ')', 'BILIBILI_BAD_REQUEST')
         }
         targetCid = matched.cid
         targetDuration = matched.duration
@@ -426,9 +432,10 @@ export function applyBilibiliFramesTool(ctx: Context, service: BilibiliProviderL
       let timeSpanMeta: string | undefined
       if (input.mode === 'extract') {
         if (targetDuration > 0 && input.startSec !== undefined && input.startSec >= targetDuration) {
-          throw new Error(
+          throw new BilibiliError(
             'bilibili_frames: startSec (' + String(input.startSec) +
             's) must be less than the video part duration (' + String(targetDuration) + 's)',
+            'BILIBILI_BAD_REQUEST',
           )
         }
         source = 'extract'
@@ -436,13 +443,14 @@ export function applyBilibiliFramesTool(ctx: Context, service: BilibiliProviderL
         try {
           const ffmpeg = resolveFfmpegCommand(options, process.env)
           if (!await hasFfmpeg(ffmpeg)) {
-            throw new Error('bilibili_frames: ffmpeg is not available (' + ffmpeg + '); set the plugin config ffmpegPath (or BILI_FFMPEG), use mode=auto (preview sprite), or install ffmpeg')
+            throw new BilibiliError('bilibili_frames: ffmpeg is not available (' + ffmpeg + '); set the plugin config ffmpegPath (or BILI_FFMPEG), use mode=auto (preview sprite), or install ffmpeg', 'BILIBILI_FRAMES_UNAVAILABLE')
           }
           const play = await service.playurl({ bvid: input.bvid, cid: targetCid, qn: 32 }, exec.signal)
           if (play.size > BILIBILI_FRAMES_MAX_DOWNLOAD_BYTES) {
-            throw new Error(
+            throw new BilibiliError(
               'bilibili_frames: video stream is ' + (play.size / 1024 / 1024).toFixed(1) +
               ' MB, exceeding the 100.0 MB extract guard; use mode=auto instead',
+              'BILIBILI_FRAMES_UNAVAILABLE',
             )
           }
           const videoPath = join(tmp, 'video.mp4')
@@ -458,7 +466,7 @@ export function applyBilibiliFramesTool(ctx: Context, service: BilibiliProviderL
         } finally {
           await rm(tmp, { recursive: true, force: true })
         }
-        if (committed.length === 0) throw new Error('bilibili_frames: frame extraction produced no images')
+        if (committed.length === 0) throw new BilibiliError('bilibili_frames: frame extraction produced no images', 'BILIBILI_FRAMES_UNAVAILABLE')
       } else {
         const info = await service.playerInfo({ bvid: input.bvid, cid: targetCid }, exec.signal)
         const sprites = info.spriteUrls !== undefined && info.spriteUrls.length > 0
@@ -475,7 +483,7 @@ export function applyBilibiliFramesTool(ctx: Context, service: BilibiliProviderL
             const url = sprites[i]!
             const mediaType = imageMediaTypeOf(url)
             if (!attachments.imageLimits.mediaTypes.includes(mediaType)) {
-              throw new Error('bilibili_frames: image type ' + mediaType + ' is not accepted by this deployment')
+              throw new BilibiliError('bilibili_frames: image type ' + mediaType + ' is not accepted by this deployment', 'BILIBILI_FRAMES_UNAVAILABLE')
             }
             const data = await service.fetchBytes(url, exec.signal)
             const suffix = cap > 1 ? '-sprite-' + String(i + 1) : '-preview'
@@ -487,7 +495,7 @@ export function applyBilibiliFramesTool(ctx: Context, service: BilibiliProviderL
           const candidate = detail.coverUrl
           const mediaType = imageMediaTypeOf(candidate)
           if (!attachments.imageLimits.mediaTypes.includes(mediaType)) {
-            throw new Error('bilibili_frames: image type ' + mediaType + ' is not accepted by this deployment')
+            throw new BilibiliError('bilibili_frames: image type ' + mediaType + ' is not accepted by this deployment', 'BILIBILI_FRAMES_UNAVAILABLE')
           }
           const data = await service.fetchBytes(candidate, exec.signal)
           const ref = await attachments.saveImage({ data, mediaType, name: input.bvid + '-cover' })

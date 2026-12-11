@@ -5,6 +5,21 @@ GitHub Release 正文。因此**第一个 `## ` 小节必须正好等于 `packag
 (例如 `## 0.2.3`),并且这一节要自带完整叙述 —— 正文会一直取到下一个 `## ` 为止；
 这段说明本身不能放在两个版本小节之间,否则会被当作正文一起发出去。
 
+## 0.4.6
+
+(2026-12-12) **适配 DeepSeek Harness v0.3.0-alpha.1（执行主机声明、系统提示词退役文案与可组合工具注册表测试桩）、全链路结构化错误与工程配置收口**。
+
+### DSH v0.3.0-alpha.1 适配
+
+- **声明全部 7 个工具为 `host: 'independent'`**：在 `src/tools.ts`、`src/social.ts`、`src/frames.ts` 中为所有工具补充 `host: 'independent'`，兼容 `v0.3.0-alpha.1` 的远端 SSH 执行主机（`exec-host`），避免在远端主机工作区调用网络检索工具时被拒绝（`HOST_UNSUPPORTED`）；旧版 0.1.x–0.2.x 宿主忽略该字段，保持单包全线兼容。
+- **系统提示词补充 `retirement` 与 `interpolate: false`**：`src/index.ts` 的 `ctx.systemPrompt.section()` 新增 `retirement` 退役通知文案并显式声明 `interpolate: false`，插件热禁用或卸载时向已有会话发出清晰退役通知，并避免后续文案意外触发 0.3.0 严格模板插值校验。
+- **升级依赖、测试桩与 CI/Release 工作流**：`devDependencies` 与锁文件升级至 `@deepseek-ai/*@0.3.0-alpha.1`、`@deepseek-ai/cordis@~4.2.0-alpha.4`、`@deepseek-ai/schemastery@~3.20.0-alpha.4`；`peerDependencies` 兼容 prerelease 版本；测试桩迁移至 `NativeToolRegistry`（`ctx.tools.setRoot` / `getAll` / 批处理 `execute`）与 `sessionProjections`；`ci.yml` 与 `release.yml` 统一升级至 Node 24，新增 `.gitattributes` 统一 LF 行尾。
+
+### 规范对齐与测试
+
+- **统一工具入口与 `bilibili_frames` 结构化错误**：全部 7 个参数解析函数（`parseSearchArgs`、`parseVideoArgs`、`parseSubtitleArgs`、`parsePlayUrlArgs`、`parseFramesArgs`、`parseDanmakuArgs`、`parseCommentsArgs`）统一校验 `BVID_PATTERN` 并改抛结构化 `BilibiliError(..., 'BILIBILI_BAD_REQUEST')`；`src/frames.ts` 全部运行时错误统一归口为 `BilibiliError`（新增 `BILIBILI_FRAMES_UNAVAILABLE`，参数越界归 `BILIBILI_BAD_REQUEST`，下载失败归 `BILIBILI_REQUEST_FAILED`，并对齐 `no attachment service is mounted in this scope` 文案）。
+- 离线单测扩充至 49 项（新增 `retirement` 卸载退役通知、`ctx.tools.setHosts()` 远端主机跳过 `HOST_UNSUPPORTED` 与全工具参数校验结构化错误码回归断言，并将旧 `mockResolvedValue` 全部替换为 `mockImplementation`），`npm run typecheck`、`npm run build`、`npm test`（49/49）全部通过。
+
 ## 0.4.5
 
 (2026-12-08) **并发去重取消信号隔离、匿名引导响应体释放、Provider 模块化拆分与工程细节整理**。

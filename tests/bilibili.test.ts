@@ -3,7 +3,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import ToolRuntime from '@deepseek-ai/dsh-tools'
+import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
+import type { ToolDefinition, ToolRegistry } from '@deepseek-ai/dsh-tools'
+import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { BilibiliOfficialProvider, browserHeaders, BILIBILI_BROWSER_HEADERS, buildApiUrl, decodeXmlEntities, mapCommentsData, mapPlayUrlData, mapSearchData, mapVideoData, mapVideoshotData, parseSubtitleCues, previewPicOf, selectSubtitleTrack, subtitleTracks } from '../src/provider.ts'
@@ -12,8 +14,67 @@ import { wbiSign } from '../src/wbi.ts'
 import { BilibiliError } from '../src/types.ts'
 import { boundTranscript, formatPlayUrlOutput, formatSearchOutput, formatSubtitleOutput, formatVideoOutput, parsePlayUrlArgs, parseSearchArgs, parseSubtitleArgs, parseVideoArgs, subtitleOutput } from '../src/tools.ts'
 import { BILIBILI_FRAMES_MAX_DOWNLOAD_BYTES, DEFAULT_FFMPEG_ENV, applyBilibiliFramesTool, downloadVideoToFile, imageMediaTypeOf, parseFramesArgs, resolveFfmpegCommand } from '../src/frames.ts'
-import { commentsValue, danmakuValue } from '../src/social.ts'
+import { commentsValue, danmakuValue, parseCommentsArgs, parseDanmakuArgs } from '../src/social.ts'
 import * as plugin from '../src/index.ts'
+
+type AdmittedPromptState = {
+  sections: { name: string; order: number; text: string }[]
+  complete: boolean
+  needsRebuild: boolean
+}
+
+async function createTestContext(admitted?: WeakMap<object, AdmittedPromptState>): Promise<Context> {
+  const ctx = new Context()
+  ctx.provide('sessionProjections' as never)
+  ctx.set('sessionProjections' as never, {
+    register: async () => ({
+      stateOf: (session: object) => admitted?.get(session) ?? { sections: [], complete: false, needsRebuild: false },
+    }),
+  } as never)
+  await (ctx.plugin(SystemPrompt, {})).await()
+  await (ctx.plugin(ToolRuntime, {})).await()
+  ctx.tools.setRoot(new NativeToolRegistry())
+  return ctx
+}
+
+/** Minimal execution-host registry that binds every wrapped tool to a remote SSH target. */
+function createRemoteHostRegistry(hostId: string): ToolRegistry {
+  const sources = new Set<Pick<ToolRegistry, 'get' | 'getAll'>>()
+  const wrapped = new WeakMap<ToolDefinition, ToolDefinition>()
+  const wrap = (tool: ToolDefinition): ToolDefinition => {
+    let entry = wrapped.get(tool)
+    if (entry === undefined) {
+      entry = {
+        ...tool,
+        origin: tool,
+        resolveHost: () => ({ id: hostId as never }),
+      }
+      wrapped.set(tool, entry)
+    }
+    return entry
+  }
+  return {
+    register: () => () => {},
+    include(source) {
+      sources.add(source)
+      return () => { sources.delete(source) }
+    },
+    get(name, scope) {
+      for (const source of sources) {
+        const found = source.get(name, scope)
+        if (found !== undefined) return wrap(found)
+      }
+      return undefined
+    },
+    getAll(scope) {
+      const out: ToolDefinition[] = []
+      for (const source of sources) {
+        for (const def of source.getAll(scope)) out.push(wrap(def))
+      }
+      return out
+    },
+  }
+}
 
 function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
   return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' }, ...init })
@@ -153,7 +214,7 @@ describe('provider request handling', () => {
   })
 
   it('refuses redirects', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('moved', { status: 301 }))
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('moved', { status: 301 }))
     await expect(new BilibiliOfficialProvider().video({ bvid: 'BV1GJ411x7h7' })).rejects.toMatchObject({ code: 'BILIBILI_REDIRECT_REFUSED' })
   })
 
@@ -161,7 +222,7 @@ describe('provider request handling', () => {
     const cases: Array<[number, string]> = [[-412, 'BILIBILI_RISK_CONTROL'], [-101, 'BILIBILI_LOGIN_REQUIRED'], [-404, 'BILIBILI_NOT_FOUND']]
     for (const [code, expected] of cases) {
       vi.restoreAllMocks()
-      vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse({ code, message: 'm', data: null }))
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse({ code, message: 'm', data: null }))
       await expect(new BilibiliOfficialProvider().video({ bvid: 'BV1GJ411x7h7' })).rejects.toMatchObject({ code: expected })
     }
   })
@@ -192,13 +253,12 @@ describe('provider request handling', () => {
 })
 
 describe('plugin composition', () => {
-  it('registers all seven tools on the plugin fiber and executes search end to end', async () => {
-    const ctx = new Context()
-    await (ctx.plugin(SystemPrompt, {})).await()
-    await (ctx.plugin(ToolRuntime, {})).await()
+  it('registers all seven tools on the plugin fiber as host-independent and executes search end to end', async () => {
+    const ctx = await createTestContext()
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse({ code: 0, message: '', data: { numResults: 1, result: [{ bvid: 'BV1GJ411x7h7', title: 't', author: 'up' }] } }))
     await (ctx.plugin(plugin, {})).await()
-    const names = ctx.tools.schemas().map(s => s.name)
+    const registered = ctx.tools.getAll()
+    const names = registered.map(t => t.name)
     // bilibili_frames belongs to this list: it is registered on the plugin's own
     // fiber so a host-domain mount reaches agent scopes too. A Cordis child fiber
     // (the old `ctx.inject(['attachments'], …)`) would have kept it invisible
@@ -212,20 +272,97 @@ describe('plugin composition', () => {
       'bilibili_danmaku',
       'bilibili_comments',
     ])
-    const result = await ctx.tools.execute({ signal: new AbortController().signal, callId: 'c1' as never, name: 'bilibili_search', arguments: { keyword: 'q' } })
-    expect(result.isError).toBe(false)
+    expect(registered.every(t => t.host === 'independent')).toBe(true)
+    const batch = await ctx.tools.execute({
+      signal: new AbortController().signal,
+      calls: [{ type: 'tool-call', id: 'c1' as never, name: 'bilibili_search', arguments: JSON.stringify({ keyword: 'q' }) }],
+    })
+    expect(batch.results[0]?.result.isError).toBe(false)
   })
 
   it('fails bilibili_frames closed when no attachment service is mounted', async () => {
-    const ctx = new Context()
-    await (ctx.plugin(SystemPrompt, {})).await()
-    await (ctx.plugin(ToolRuntime, {})).await()
+    const ctx = await createTestContext()
     await (ctx.plugin(plugin, {})).await()
     // Registered but unusable here: the tool reports the missing store at
     // execution time instead of disappearing from the registry.
-    expect(ctx.tools.schemas().map(s => s.name)).toContain('bilibili_frames')
-    const result = await ctx.tools.execute({ signal: new AbortController().signal, callId: 'c2' as never, name: 'bilibili_frames', arguments: { bvid: 'BV1GJ411x7h7' } })
-    expect(result.isError).toBe(true)
+    expect(ctx.tools.getAll().map(t => t.name)).toContain('bilibili_frames')
+    const batch = await ctx.tools.execute({
+      signal: new AbortController().signal,
+      calls: [{ type: 'tool-call', id: 'c2' as never, name: 'bilibili_frames', arguments: JSON.stringify({ bvid: 'BV1GJ411x7h7' }) }],
+    })
+    expect(batch.results[0]?.result.isError).toBe(true)
+  })
+
+  it('throws structured BilibiliError(BILIBILI_BAD_REQUEST) from every tool arg parser', () => {
+    const expectBad = (fn: () => unknown): void => {
+      let caught: unknown
+      try { fn() } catch (e) { caught = e }
+      expect(caught).toBeInstanceOf(BilibiliError)
+      expect((caught as BilibiliError).code).toBe('BILIBILI_BAD_REQUEST')
+    }
+    expectBad(() => parseSearchArgs({ keyword: '   ' }, 20))
+    expectBad(() => parseVideoArgs({ bvid: 'nope' }))
+    expectBad(() => parseSubtitleArgs({ bvid: 'BV1GJ411x7h7', offset: -1 }))
+    expectBad(() => parsePlayUrlArgs({ bvid: 'BV1GJ411x7h7', qn: 999 }))
+    expectBad(() => parsePlayUrlArgs({ bvid: 'not-a-bvid' }))
+    expectBad(() => parseFramesArgs({ bvid: 'BV1GJ411x7h7', count: 0 }))
+    expectBad(() => parseFramesArgs({ bvid: 'not-a-bvid' }))
+    expectBad(() => parseDanmakuArgs({ bvid: 'BV1GJ411x7h7', mode: 99 }))
+    expectBad(() => parseDanmakuArgs({ bvid: 'not-a-bvid' }))
+    expectBad(() => parseCommentsArgs({ bvid: 'BV1GJ411x7h7', mode: 'bogus' }))
+    expectBad(() => parseCommentsArgs({ bvid: 'not-a-bvid' }))
+  })
+
+  it('renders tool:bilibili system prompt with interpolate=false and emits retirement notice on plugin unload', async () => {
+    const admitted = new WeakMap<object, AdmittedPromptState>()
+    const ctx = await createTestContext(admitted)
+    const session = {} as never
+    const fork = ctx.plugin(plugin, {})
+    await fork.await()
+
+    const before = await ctx.systemPrompt.assemble({ session })
+    const section = before.sections.find(s => s.name === 'tool:bilibili')
+    expect(section).toBeDefined()
+    expect(section?.order).toBe(111)
+    expect(section?.interpolate).toBe(false)
+    expect(section?.text).toContain('bilibili_search')
+
+    admitted.set(session, {
+      sections: [{ name: section!.name, order: section!.order, text: section!.text }],
+      complete: false,
+      needsRebuild: false,
+    })
+
+    await fork.dispose()
+    const after = await ctx.systemPrompt.assemble({ session })
+    const retired = after.sections.find(s => s.name === 'tool:bilibili')
+    expect(retired?.retire).toBe(true)
+    expect(retired?.text).toBe('The Bilibili tools are no longer available. Their guidance no longer applies.')
+  })
+
+  it('executes host-independent tools through a remote execution host registry without HOST_UNSUPPORTED', async () => {
+    const ctx = await createTestContext()
+    ctx.tools.setHosts(createRemoteHostRegistry('ssh:remote-box'))
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse({ code: 0, message: '', data: { numResults: 1, result: [{ bvid: 'BV1GJ411x7h7', title: 't', author: 'up' }] } }))
+    await (ctx.plugin(plugin, {})).await()
+    ctx.tools.register(defineTool({
+      name: 'local_only_probe',
+      description: 'control tool without host mode',
+      parameters: {},
+      output: { schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', required: true } } }, render: () => [{ type: 'text', text: 'ok' }] },
+      async execute() { return { ok: true } },
+    }))
+
+    const batch = await ctx.tools.execute({
+      signal: new AbortController().signal,
+      calls: [
+        { type: 'tool-call', id: 'c-remote-ok' as never, name: 'bilibili_search', arguments: JSON.stringify({ keyword: 'q' }) },
+        { type: 'tool-call', id: 'c-remote-deny' as never, name: 'local_only_probe', arguments: '{}' },
+      ],
+    })
+    expect(batch.results[0]?.result.isError).toBe(false)
+    expect(batch.results[1]?.result.isError).toBe(true)
+    expect(batch.results[1]?.result.isError && batch.results[1].result.error.info?.code).toBe('HOST_UNSUPPORTED')
   })
 })
 
@@ -376,12 +513,12 @@ describe('bugfix regressions', () => {
   })
 
   it('rejects non-2xx image responses in fetchBytes', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('Forbidden', { status: 403 }))
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('Forbidden', { status: 403 }))
     await expect(new BilibiliOfficialProvider().fetchBytes('https://i0.hdslb.com/bfs/archive/test.jpg')).rejects.toThrow('HTTP 403')
   })
 
   it('blocks b23.tv redirects pointing outside bilibili domains', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 302, headers: { location: 'http://127.0.0.1/internal' } }))
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 302, headers: { location: 'http://127.0.0.1/internal' } }))
     await expect(resolveBvidInput('https://b23.tv/abc123')).rejects.toThrow('outside bilibili domain')
   })
 })
@@ -513,8 +650,11 @@ describe('v0.4.3 audit regressions', () => {
           controller.close()
         },
       })
-      vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(stream, { status: 200 }))
-      await expect(downloadVideoToFile('https://upos.example/v.mp4', join(dir, 'v.mp4'), 3000, 5000)).rejects.toThrow(/exceeded/)
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(stream, { status: 200 }))
+      await expect(downloadVideoToFile('https://upos.example/v.mp4', join(dir, 'v.mp4'), 3000, 5000)).rejects.toMatchObject({
+        code: 'BILIBILI_FRAMES_UNAVAILABLE',
+        message: expect.stringContaining('exceeded'),
+      })
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
@@ -523,7 +663,7 @@ describe('v0.4.3 audit regressions', () => {
   it('supports av numbers, bili2233.cn links, HTML entity titles, baseUrl path prefixes, and subtitle offset continuation (O-1..O-5)', async () => {
     expect(avToBv(170001)).toBe('BV17x411w7KC')
     expect(extractBvid('https://www.bilibili.com/video/av170001')).toBe('BV17x411w7KC')
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, {
       status: 302,
       headers: { location: 'https://www.bilibili.com/video/BV1GJ411x7h7' },
     }))
@@ -643,9 +783,7 @@ describe('v0.4.3 audit regressions', () => {
   })
 
   it('rejects bilibili_frames extract startSec >= duration before calling playurl or downloading', async () => {
-    const ctx = new Context()
-    await (ctx.plugin(SystemPrompt, {})).await()
-    await (ctx.plugin(ToolRuntime, {})).await()
+    const ctx = await createTestContext()
     ctx.provide('llm' as never)
     ctx.set('llm' as never, {
       resolveModelInfo: async () => ({ inputModalities: ['text', 'image'] }),
@@ -669,17 +807,21 @@ describe('v0.4.3 audit regressions', () => {
     } as unknown as Parameters<typeof applyBilibiliFramesTool>[1]
 
     applyBilibiliFramesTool(ctx, mockService, 30_000)
-    const res = await ctx.tools.execute({
+    const batch = await ctx.tools.execute({
       signal: new AbortController().signal,
-      callId: 'c-frames-bounds' as never,
-      name: 'bilibili_frames',
-      arguments: { bvid: 'BV1GJ411x7h7', mode: 'extract', startSec: 60 },
+      calls: [{
+        type: 'tool-call',
+        id: 'c-frames-bounds' as never,
+        name: 'bilibili_frames',
+        arguments: JSON.stringify({ bvid: 'BV1GJ411x7h7', mode: 'extract', startSec: 60 }),
+      }],
       agent: {
         options: { provider: 'mock', model: 'vision-model' },
         session: { requestHeader: () => undefined },
       } as never,
     })
-    expect(res.isError).toBe(true)
+    const res = batch.results[0]?.result
+    expect(res?.isError).toBe(true)
     expect(JSON.stringify(res)).toContain('must be less than the video part duration')
     expect(playurlSpy).not.toHaveBeenCalled()
     expect(fetchSpy).not.toHaveBeenCalled()
@@ -932,6 +1074,8 @@ describe('v0.4.3 audit regressions', () => {
     const skill = readFileSync(join(root, 'skills', 'plugin-tool-bilibili', 'SKILL.md'), 'utf8')
     const readmeEn = readFileSync(join(root, 'README.md'), 'utf8')
     const readmeZh = readFileSync(join(root, 'docs', 'README.zh.md'), 'utf8')
+    const ciYml = readFileSync(join(root, '.github', 'workflows', 'ci.yml'), 'utf8')
+    const releaseYml = readFileSync(join(root, '.github', 'workflows', 'release.yml'), 'utf8')
     const firstSection = /^##\s+([^\s]+)/m.exec(changelog)?.[1]
     expect(firstSection).toBe(pkg.version)
     expect(skill).toContain(pkg.version)
@@ -941,7 +1085,12 @@ describe('v0.4.3 audit regressions', () => {
     expect(readmeZh).not.toContain('plugin-web-bilibili')
     expect(readmeEn).toContain('BILIBILI_BAD_REQUEST')
     expect(readmeZh).toContain('BILIBILI_BAD_REQUEST')
+    expect(readmeEn).toContain('BILIBILI_FRAMES_UNAVAILABLE')
+    expect(readmeZh).toContain('BILIBILI_FRAMES_UNAVAILABLE')
+    expect(skill).toContain('BILIBILI_FRAMES_UNAVAILABLE')
     expect(readmeEn).toContain('-352')
     expect(readmeZh).toContain('-352')
+    expect(ciYml).toContain('node-version: 24')
+    expect(releaseYml).toContain('node-version: 24')
   })
 })

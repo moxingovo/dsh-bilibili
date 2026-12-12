@@ -6,7 +6,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { defineTool } from '@deepseek-ai/dsh-tools'
+import { ToolArgsError, defineTool } from '@deepseek-ai/dsh-tools'
 import type { GenericCallView, ToolResult } from '@deepseek-ai/dsh-tools'
 import { resolveBvidInput } from './links.ts'
 import { BilibiliError } from './types.ts'
@@ -18,6 +18,47 @@ import type {
   BilibiliVideoDetail,
   BilibiliVideoSummary,
 } from './types.ts'
+
+type HarnessErrorCtor = new (message: string, code: string, options?: ErrorOptions) => Error & { readonly code: string }
+
+/**
+ * Resolve the host HarnessError base class from dsh-tools' own ToolArgsError
+ * prototype without adding a hard dependency on @deepseek-ai/dsh-error or
+ * @deepseek-ai/dsh-llm (preserving 0.1.x-0.3.x single-package compatibility and
+ * zero static runtime imports of optional peer packages).
+ */
+function resolveHarnessErrorCtor(): HarnessErrorCtor | undefined {
+  const proto: unknown = Object.getPrototypeOf(ToolArgsError)
+  if (typeof proto === 'function' && proto !== Error && proto.prototype instanceof Error) {
+    return proto as HarnessErrorCtor
+  }
+  return undefined
+}
+
+/**
+ * Re-throw a tool failure so both the DSH 0.3.0+ execution pipeline
+ * (`result.error.info = { name, code }` via HarnessError) and the model-facing
+ * text (`Error: [CODE] ...`) preserve the structured BilibiliError code.
+ * Non-BilibiliError values (such as AbortError / signal.reason) propagate intact.
+ */
+export function rethrowBilibiliToolError(error: unknown): never {
+  if (!(error instanceof BilibiliError)) throw error
+  const prefix = '[' + error.code + '] '
+  const message = error.message.startsWith(prefix) ? error.message : prefix + error.message
+  const HarnessBase = resolveHarnessErrorCtor()
+  if (HarnessBase !== undefined) {
+    const wrapped = new HarnessBase(message, error.code, { cause: error })
+    wrapped.name = error.name
+    if (error.bilibiliCode !== undefined) {
+      Object.defineProperty(wrapped, 'bilibiliCode', { value: error.bilibiliCode, enumerable: true })
+    }
+    throw wrapped
+  }
+  throw new BilibiliError(message, error.code, {
+    cause: error,
+    ...(error.bilibiliCode === undefined ? {} : { bilibiliCode: error.bilibiliCode }),
+  })
+}
 
 /** Default page size for one bilibili_search call. */
 export const BILIBILI_SEARCH_DEFAULT_PAGE_SIZE = 10
@@ -92,7 +133,8 @@ export function parseSearchArgs(
 ): BilibiliSearchArgs {
   if (args.keyword.trim().length === 0) throw new BilibiliError('keyword must be a non-empty string', 'BILIBILI_BAD_REQUEST')
   const page = args.page ?? 1
-  const pageSize = args.pageSize ?? BILIBILI_SEARCH_DEFAULT_PAGE_SIZE
+  const defaultPageSize = Math.min(BILIBILI_SEARCH_DEFAULT_PAGE_SIZE, maxPageSize)
+  const pageSize = args.pageSize ?? defaultPageSize
   if (!Number.isInteger(page) || page < 1) throw new BilibiliError('page must be a positive integer', 'BILIBILI_BAD_REQUEST')
   if (!Number.isInteger(pageSize) || pageSize < 1) throw new BilibiliError('pageSize must be a positive integer', 'BILIBILI_BAD_REQUEST')
   if (pageSize > maxPageSize) throw new BilibiliError('pageSize exceeds the maximum of ' + String(maxPageSize), 'BILIBILI_BAD_REQUEST')
@@ -152,6 +194,7 @@ export function presentSearchResult(_args: unknown, _result: ToolResult): undefi
  * @param timeoutMs - the cooperative tool-call budget (ms).
  */
 export function applyBilibiliSearchTool(ctx: Context, service: BilibiliProviderLike, maxPageSize: number, timeoutMs: number): void {
+  const defaultPageSize = Math.min(BILIBILI_SEARCH_DEFAULT_PAGE_SIZE, maxPageSize)
   ctx.tools.register(defineTool({
     name: 'bilibili_search',
     host: 'independent',
@@ -159,7 +202,7 @@ export function applyBilibiliSearchTool(ctx: Context, service: BilibiliProviderL
     parameters: {
       keyword: { type: 'string', required: true, description: 'The search keyword.' },
       page: { type: 'number', description: '1-based result page. Defaults to 1.' },
-      pageSize: { type: 'number', description: 'Results per page. Defaults to 10.' },
+      pageSize: { type: 'number', description: 'Results per page (1-' + String(maxPageSize) + ', defaults to ' + String(defaultPageSize) + ').' },
       order: { type: 'string', enum: [...SEARCH_ORDERS], description: 'Sort order: totalrank (default), click, pubdate, dm.' },
     },
     output: {
@@ -203,9 +246,13 @@ export function applyBilibiliSearchTool(ctx: Context, service: BilibiliProviderL
     // Provider reads do not mutate parent-agent state.
     isConcurrencySafe: () => true,
     async execute(args, exec) {
-      const input = parseSearchArgs(args, maxPageSize)
-      const result = await service.search(input, exec.signal)
-      return { ...result, items: [...result.items] }
+      try {
+        const input = parseSearchArgs(args, maxPageSize)
+        const result = await service.search(input, exec.signal)
+        return { ...result, items: [...result.items] }
+      } catch (error: unknown) {
+        rethrowBilibiliToolError(error)
+      }
     },
     presentCall: presentSearchCall,
     presentResult: presentSearchResult,
@@ -255,7 +302,7 @@ export function formatVideoOutput(detail: BilibiliVideoDetail): string {
  * @returns the generic card view shown while the call runs.
  */
 export function presentVideoCall(args: { bvid: string }): GenericCallView {
-  return { card: 'generic', title: args.bvid, kind: 'search', rawInput: args.bvid }
+  return { card: 'generic', title: args.bvid, kind: 'read', rawInput: args.bvid }
 }
 
 /**
@@ -274,7 +321,7 @@ export function presentVideoResult(_args: unknown, _result: ToolResult): undefin
  * @param service - the provider instance the tool executes against.
  * @param timeoutMs - the cooperative tool-call budget (ms).
  */
-export function applyBilibiliVideoTool(ctx: Context, service: BilibiliProviderLike, timeoutMs: number): void {
+export function applyBilibiliVideoTool(ctx: Context, service: BilibiliProviderLike, timeoutMs: number, userAgent?: string): void {
   ctx.tools.register(defineTool({
     name: 'bilibili_video',
     host: 'independent',
@@ -328,9 +375,13 @@ export function applyBilibiliVideoTool(ctx: Context, service: BilibiliProviderLi
     // Provider reads do not mutate parent-agent state.
     isConcurrencySafe: () => true,
     async execute(args, exec) {
-      const input = parseVideoArgs({ ...args, bvid: await resolveBvidInput(args.bvid, exec.signal) })
-      const detail = await service.video(input, exec.signal)
-      return { ...detail, pages: [...detail.pages] }
+      try {
+        const input = parseVideoArgs({ ...args, bvid: await resolveBvidInput(args.bvid, exec.signal, userAgent) })
+        const detail = await service.video(input, exec.signal)
+        return { ...detail, pages: [...detail.pages] }
+      } catch (error: unknown) {
+        rethrowBilibiliToolError(error)
+      }
     },
     presentCall: presentVideoCall,
     presentResult: presentVideoResult,
@@ -451,7 +502,7 @@ export function formatSubtitleOutput(output: BilibiliSubtitleOutput): string {
  * @returns the generic card view shown while the call runs.
  */
 export function presentSubtitleCall(args: { bvid: string }): GenericCallView {
-  return { card: 'generic', title: args.bvid, kind: 'search', rawInput: args.bvid }
+  return { card: 'generic', title: args.bvid, kind: 'read', rawInput: args.bvid }
 }
 
 /**
@@ -471,7 +522,7 @@ export function presentSubtitleResult(_args: unknown, _result: ToolResult): unde
  * @param maxChars - the transcript character cap.
  * @param timeoutMs - the cooperative tool-call budget (ms).
  */
-export function applyBilibiliSubtitleTool(ctx: Context, service: BilibiliProviderLike, maxChars: number, timeoutMs: number): void {
+export function applyBilibiliSubtitleTool(ctx: Context, service: BilibiliProviderLike, maxChars: number, timeoutMs: number, userAgent?: string): void {
   ctx.tools.register(defineTool({
     name: 'bilibili_subtitles',
     host: 'independent',
@@ -505,9 +556,13 @@ export function applyBilibiliSubtitleTool(ctx: Context, service: BilibiliProvide
     // Provider reads do not mutate parent-agent state.
     isConcurrencySafe: () => true,
     async execute(args, exec) {
-      const input = parseSubtitleArgs({ ...args, bvid: await resolveBvidInput(args.bvid, exec.signal) })
-      const result = await service.subtitles(input, exec.signal)
-      return subtitleOutput(result, maxChars, input.includeTimestamps === true, input.offset ?? 0)
+      try {
+        const input = parseSubtitleArgs({ ...args, bvid: await resolveBvidInput(args.bvid, exec.signal, userAgent) })
+        const result = await service.subtitles(input, exec.signal)
+        return subtitleOutput(result, maxChars, input.includeTimestamps === true, input.offset ?? 0)
+      } catch (error: unknown) {
+        rethrowBilibiliToolError(error)
+      }
     },
     presentCall: presentSubtitleCall,
     presentResult: presentSubtitleResult,
@@ -520,7 +575,7 @@ export function applyBilibiliSubtitleTool(ctx: Context, service: BilibiliProvide
  * @param service - the provider instance the tool executes against.
  * @param timeoutMs - the cooperative tool-call budget (ms).
  */
-export function applyBilibiliPlayUrlTool(ctx: Context, service: BilibiliProviderLike, timeoutMs: number): void {
+export function applyBilibiliPlayUrlTool(ctx: Context, service: BilibiliProviderLike, timeoutMs: number, userAgent?: string): void {
   ctx.tools.register(defineTool({
     name: 'bilibili_playurl',
     host: 'independent',
@@ -546,9 +601,13 @@ export function applyBilibiliPlayUrlTool(ctx: Context, service: BilibiliProvider
     timeoutMs,
     isConcurrencySafe: () => true,
     async execute(args, exec) {
-      const input = parsePlayUrlArgs({ ...args, bvid: await resolveBvidInput(args.bvid, exec.signal) })
-      const result = await service.playurl(input, exec.signal)
-      return { url: result.url, quality: result.quality, size: result.size }
+      try {
+        const input = parsePlayUrlArgs({ ...args, bvid: await resolveBvidInput(args.bvid, exec.signal, userAgent) })
+        const result = await service.playurl(input, exec.signal)
+        return { url: result.url, quality: result.quality, size: result.size }
+      } catch (error: unknown) {
+        rethrowBilibiliToolError(error)
+      }
     },
     presentCall(args) {
       return { card: 'generic', title: 'bilibili_playurl ' + args.bvid, kind: 'read' }

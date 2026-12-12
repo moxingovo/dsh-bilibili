@@ -11,8 +11,9 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { GenericCallView, ToolResult } from '@deepseek-ai/dsh-tools'
+import { safeSlice } from './http.ts'
 import { resolveBvidInput } from './links.ts'
-import { BVID_PATTERN } from './tools.ts'
+import { BVID_PATTERN, rethrowBilibiliToolError } from './tools.ts'
 import { BilibiliError } from './types.ts'
 import type {
   BilibiliComment,
@@ -35,15 +36,6 @@ export const BILIBILI_COMMENTS_MAX_CHARS = 40_000
 
 /** The danmaku modes the tool can filter by. */
 export const DANMAKU_MODES = [1, 4, 5] as const
-
-/** Slice text to at most maxChars UTF-16 code units without splitting a surrogate pair. */
-function safeSlice(text: string, maxChars: number): string {
-  if (maxChars <= 0) return ''
-  if (text.length <= maxChars) return text
-  const last = text.charCodeAt(maxChars - 1)
-  if (last >= 0xd800 && last <= 0xdbff) return text.slice(0, maxChars - 1)
-  return text.slice(0, maxChars)
-}
 
 /** Validated danmaku arguments. */
 export interface BilibiliDanmakuArgs {
@@ -259,6 +251,9 @@ export function parseCommentsArgs(args: {
     throw new BilibiliError('repliesLimit must be an integer between 0 and 20', 'BILIBILI_BAD_REQUEST')
   }
   const root = args.root?.trim()
+  if (root !== undefined && root.length > 0 && !/^[1-9]\d*$/.test(root)) {
+    throw new BilibiliError('root must be a positive numeric comment rpid', 'BILIBILI_BAD_REQUEST')
+  }
   const offset = args.offset?.trim()
   return {
     bvid,
@@ -271,13 +266,13 @@ export function parseCommentsArgs(args: {
   }
 }
 
-/** Format one epoch-second instant as YYYY-MM-DD HH:mm. */
+/** Format one epoch-second instant as UTC `YYYY-MM-DD HH:mm UTC` to avoid host timezone drift. */
 function stamp(epochSeconds: number): string {
   if (!Number.isFinite(epochSeconds) || epochSeconds <= 0) return 'unknown'
   const date = new Date(epochSeconds * 1000)
   const pad = (value: number): string => String(value).padStart(2, '0')
-  return String(date.getFullYear()) + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) +
-    ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes())
+  return String(date.getUTCFullYear()) + '-' + pad(date.getUTCMonth() + 1) + '-' + pad(date.getUTCDate()) +
+    ' ' + pad(date.getUTCHours()) + ':' + pad(date.getUTCMinutes()) + ' UTC'
 }
 
 /** Render the replies of one comment, bounded by the caller's budget. */
@@ -309,10 +304,10 @@ export function commentsValue(
   end: boolean,
   nextOffset?: string,
 ): { text: string; truncated: boolean; shown: number } {
-  const footer = end
+  const footerBase = end
     ? 'This is the last page of comments.'
     : 'More comments follow: call again with offset "' + String(nextOffset ?? '') + '".'
-  const maxBodyBudget = BILIBILI_COMMENTS_MAX_CHARS - footer.length - 160
+  const maxBodyBudget = Math.max(512, BILIBILI_COMMENTS_MAX_CHARS - footerBase.length - 220)
   const lines: string[] = []
   let used = 0
   let truncated = false
@@ -351,11 +346,14 @@ export function commentsValue(
   const header = [
     'Comments for ' + args.bvid + ' (sort ' + args.mode + '): total ' + String(total) + ', showing ' + String(shown),
   ]
+  const footer = truncated
+    ? '(Page output truncated at character limit; remaining items on this page were omitted.)\n' + footerBase
+    : footerBase
   return { text: [...header, '', ...lines, '', footer].join('\n'), truncated, shown }
 }
 
 /** Register the bilibili_danmaku tool. */
-export function applyBilibiliDanmakuTool(ctx: Context, service: BilibiliProviderLike, timeoutMs: number): void {
+export function applyBilibiliDanmakuTool(ctx: Context, service: BilibiliProviderLike, timeoutMs: number, userAgent?: string): void {
   ctx.tools.register(defineTool({
     name: 'bilibili_danmaku',
     host: 'independent',
@@ -392,17 +390,21 @@ export function applyBilibiliDanmakuTool(ctx: Context, service: BilibiliProvider
     timeoutMs,
     isConcurrencySafe: () => true,
     async execute(args, exec) {
-      const input = parseDanmakuArgs({ ...args, bvid: await resolveBvidInput(args.bvid, exec.signal) })
-      const result = await service.danmaku({
-        bvid: input.bvid,
-        ...input.cid === undefined ? {} : { cid: input.cid },
-        ...input.page === undefined ? {} : { page: input.page },
-      }, exec.signal)
-      const value = danmakuValue(result.entries, input, result.title, {
-        ...(result.incomplete === true ? { incomplete: true } : {}),
-        ...(result.cappedAtSec === undefined ? {} : { cappedAtSec: result.cappedAtSec }),
-      })
-      return { ...value, cid: result.cid }
+      try {
+        const input = parseDanmakuArgs({ ...args, bvid: await resolveBvidInput(args.bvid, exec.signal, userAgent) })
+        const result = await service.danmaku({
+          bvid: input.bvid,
+          ...input.cid === undefined ? {} : { cid: input.cid },
+          ...input.page === undefined ? {} : { page: input.page },
+        }, exec.signal)
+        const value = danmakuValue(result.entries, input, result.title, {
+          ...(result.incomplete === true ? { incomplete: true } : {}),
+          ...(result.cappedAtSec === undefined ? {} : { cappedAtSec: result.cappedAtSec }),
+        })
+        return { ...value, cid: result.cid }
+      } catch (error: unknown) {
+        rethrowBilibiliToolError(error)
+      }
     },
     presentCall(args): GenericCallView {
       return { card: 'generic', title: 'bilibili_danmaku ' + (args.bvid ?? ''), kind: 'read' }
@@ -414,7 +416,7 @@ export function applyBilibiliDanmakuTool(ctx: Context, service: BilibiliProvider
 }
 
 /** Register the bilibili_comments tool. */
-export function applyBilibiliCommentsTool(ctx: Context, service: BilibiliProviderLike, timeoutMs: number): void {
+export function applyBilibiliCommentsTool(ctx: Context, service: BilibiliProviderLike, timeoutMs: number, userAgent?: string): void {
   ctx.tools.register(defineTool({
     name: 'bilibili_comments',
     host: 'independent',
@@ -448,61 +450,68 @@ export function applyBilibiliCommentsTool(ctx: Context, service: BilibiliProvide
     timeoutMs,
     isConcurrencySafe: () => true,
     async execute(args, exec) {
-      const input = parseCommentsArgs({ ...args, bvid: await resolveBvidInput(args.bvid, exec.signal) })
-      if (input.root !== undefined) {
-        const page = await service.commentReplies({
-          bvid: input.bvid,
-          root: input.root,
-          page: input.page,
-          pageSize: 20,
-        }, exec.signal)
-        const footer = page.hasMore
-          ? 'More replies follow: call again with page ' + String(page.page + 1) + '.'
-          : 'This is the last page of replies.'
-        const budget = BILIBILI_COMMENTS_MAX_CHARS - footer.length - 160
-        const renderedLines: string[] = []
-        let used = 0
-        let truncated = false
-        for (const item of page.items) {
-          const line = '↳ ' + item.author + ' (♥' + String(item.like) + ', ' + stamp(item.createdAt) + '): ' + item.content
-          if (used + line.length + 1 > budget) {
-            truncated = true
-            const rem = budget - used - 20
-            if (rem >= 32 || renderedLines.length === 0) {
-              renderedLines.push(safeSlice(line, Math.max(32, rem)) + ' ...(truncated)')
+      try {
+        const input = parseCommentsArgs({ ...args, bvid: await resolveBvidInput(args.bvid, exec.signal, userAgent) })
+        if (input.root !== undefined) {
+          const page = await service.commentReplies({
+            bvid: input.bvid,
+            root: input.root,
+            page: input.page,
+            pageSize: 20,
+          }, exec.signal)
+          const footerBase = page.hasMore
+            ? 'More replies follow: call again with page ' + String(page.page + 1) + '.'
+            : 'This is the last page of replies.'
+          const budget = Math.max(512, BILIBILI_COMMENTS_MAX_CHARS - footerBase.length - 220)
+          const renderedLines: string[] = []
+          let used = 0
+          let truncated = false
+          for (const item of page.items) {
+            const line = '↳ ' + item.author + ' (♥' + String(item.like) + ', ' + stamp(item.createdAt) + '): ' + item.content
+            if (used + line.length + 1 > budget) {
+              truncated = true
+              const rem = budget - used - 20
+              if (rem >= 32 || renderedLines.length === 0) {
+                renderedLines.push(safeSlice(line, Math.max(32, rem)) + ' ...(truncated)')
+              }
+              break
             }
-            break
+            used += line.length + 1
+            renderedLines.push(line)
           }
-          used += line.length + 1
-          renderedLines.push(line)
+          const header = 'Replies under comment ' + input.root + ': total ' + String(page.total) + ', page ' + String(page.page) +
+            ', showing ' + String(renderedLines.length)
+          const footer = truncated
+            ? '(Page output truncated at character limit; remaining items on this page were omitted.)\n' + footerBase
+            : footerBase
+          return {
+            bvid: input.bvid,
+            kind: 'replies' as const,
+            total: page.total,
+            shown: renderedLines.length,
+            isEnd: !page.hasMore,
+            truncated,
+            text: [header, '', ...renderedLines, '', footer].join('\n'),
+          }
         }
-        const header = 'Replies under comment ' + input.root + ': total ' + String(page.total) + ', page ' + String(page.page) +
-          ', showing ' + String(renderedLines.length)
+        const result = await service.comments({
+          bvid: input.bvid,
+          mode: input.mode,
+          ...input.offset === undefined ? {} : { offset: input.offset },
+        }, exec.signal)
+        const rendered = commentsValue(result.items, input, result.total, result.isEnd, result.nextOffset)
         return {
           bvid: input.bvid,
-          kind: 'replies' as const,
-          total: page.total,
-          shown: renderedLines.length,
-          isEnd: !page.hasMore,
-          truncated,
-          text: [header, '', ...renderedLines, '', footer].join('\n'),
+          kind: 'comments' as const,
+          total: result.total,
+          shown: rendered.shown,
+          isEnd: result.isEnd,
+          ...result.nextOffset === undefined ? {} : { nextOffset: result.nextOffset },
+          truncated: rendered.truncated,
+          text: rendered.text,
         }
-      }
-      const result = await service.comments({
-        bvid: input.bvid,
-        mode: input.mode,
-        ...input.offset === undefined ? {} : { offset: input.offset },
-      }, exec.signal)
-      const rendered = commentsValue(result.items, input, result.total, result.isEnd, result.nextOffset)
-      return {
-        bvid: input.bvid,
-        kind: 'comments' as const,
-        total: result.total,
-        shown: rendered.shown,
-        isEnd: result.isEnd,
-        ...result.nextOffset === undefined ? {} : { nextOffset: result.nextOffset },
-        truncated: rendered.truncated,
-        text: rendered.text,
+      } catch (error: unknown) {
+        rethrowBilibiliToolError(error)
       }
     },
     presentCall(args): GenericCallView {

@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-bilibili",
-  "version": "0.4.6",
+  "version": "0.4.7",
   "description": "DeepSeek Harness plugin: Bilibili keyword video search, video metadata, subtitle transcripts, direct play URLs, multimodal frame viewing and full danmaku/comment reading (bilibili_search / bilibili_video / bilibili_subtitles / bilibili_playurl / bilibili_frames / bilibili_danmaku / bilibili_comments). Anonymous by default with risk-control bootstrapping; an optional SESSDATA unlocks login-gated subtitles and higher-quality streams.",
   "keywords": [
     "deepseek-harness",
@@ -34,13 +34,17 @@
       "patch": "./cordis.patch.yml"
     }
   },
+  "engines": {
+    "dsh": ">=0.1.0-0 <0.4.0-0",
+    "node": ">=22.0.0"
+  },
   "peerDependencies": {
-    "@deepseek-ai/cordis": ">=4.0.0 || >=4.2.0-alpha.0",
-    "@deepseek-ai/dsh-attachment": ">=0.0.1-rc.5 || >=0.3.0-alpha.0",
-    "@deepseek-ai/dsh-llm": ">=0.0.1-rc.5 || >=0.3.0-alpha.0",
-    "@deepseek-ai/dsh-system-prompt": ">=0.0.1-rc.1 || >=0.3.0-alpha.0",
-    "@deepseek-ai/dsh-tools": ">=0.0.1-rc.1 || >=0.3.0-alpha.0",
-    "@deepseek-ai/schemastery": ">=3.18.0 || >=3.20.0-alpha.0"
+    "@deepseek-ai/cordis": ">=4.0.0 <5.0.0 || >=4.0.1-0 <5.0.0 || >=4.0.5-0 <5.0.0 || >=4.0.6-0 <5.0.0 || >=4.2.0-alpha.0 <5.0.0",
+    "@deepseek-ai/dsh-attachment": ">=0.0.1-rc.5 <0.4.0-0 || >=0.1.0-0 <0.4.0-0 || >=0.1.1-0 <0.4.0-0 || >=0.1.2-0 <0.4.0-0 || >=0.1.3-0 <0.4.0-0 || >=0.1.5-0 <0.4.0-0 || >=0.1.6-0 <0.4.0-0 || >=0.1.7-0 <0.4.0-0 || >=0.2.0-0 <0.4.0-0 || >=0.2.1-0 <0.4.0-0 || >=0.2.2-0 <0.4.0-0 || >=0.2.3-0 <0.4.0-0 || >=0.3.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-llm": ">=0.0.1-rc.5 <0.4.0-0 || >=0.1.0-0 <0.4.0-0 || >=0.1.1-0 <0.4.0-0 || >=0.1.2-0 <0.4.0-0 || >=0.1.3-0 <0.4.0-0 || >=0.1.5-0 <0.4.0-0 || >=0.1.6-0 <0.4.0-0 || >=0.1.7-0 <0.4.0-0 || >=0.2.0-0 <0.4.0-0 || >=0.2.1-0 <0.4.0-0 || >=0.2.2-0 <0.4.0-0 || >=0.2.3-0 <0.4.0-0 || >=0.3.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-system-prompt": ">=0.0.1-rc.1 <0.4.0-0 || >=0.1.0-0 <0.4.0-0 || >=0.1.1-0 <0.4.0-0 || >=0.1.2-0 <0.4.0-0 || >=0.1.3-0 <0.4.0-0 || >=0.1.5-0 <0.4.0-0 || >=0.1.6-0 <0.4.0-0 || >=0.1.7-0 <0.4.0-0 || >=0.2.0-0 <0.4.0-0 || >=0.2.1-0 <0.4.0-0 || >=0.2.2-0 <0.4.0-0 || >=0.2.3-0 <0.4.0-0 || >=0.3.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-tools": ">=0.0.1-rc.1 <0.4.0-0 || >=0.1.0-0 <0.4.0-0 || >=0.1.1-0 <0.4.0-0 || >=0.1.2-0 <0.4.0-0 || >=0.1.3-0 <0.4.0-0 || >=0.1.5-0 <0.4.0-0 || >=0.1.6-0 <0.4.0-0 || >=0.1.7-0 <0.4.0-0 || >=0.2.0-0 <0.4.0-0 || >=0.2.1-0 <0.4.0-0 || >=0.2.2-0 <0.4.0-0 || >=0.2.3-0 <0.4.0-0 || >=0.3.0-0 <0.4.0-0",
+    "@deepseek-ai/schemastery": ">=3.18.0 <4.0.0 || >=3.18.1-0 <4.0.0 || >=3.18.5-0 <4.0.0 || >=3.18.6-0 <4.0.0 || >=3.20.0-alpha.0 <4.0.0"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "~4.2.0-alpha.4",
@@ -49,14 +53,14 @@
     "@deepseek-ai/dsh-system-prompt": "0.3.0-alpha.1",
     "@deepseek-ai/dsh-tools": "0.3.0-alpha.1",
     "@deepseek-ai/schemastery": "~3.20.0-alpha.4",
-    "@types/node": "^22.20.4",
+    "@types/node": "^24.19.5",
     "typescript": "^5.9.3",
     "vitest": "^4.1.11"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "vitest run",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.typecheck.json --noEmit",
     "prepublishOnly": "npm run build"
   },
   "peerDependenciesMeta": {

@@ -14,15 +14,13 @@ After install the agent gains seven tools:
 - `bilibili_comments` — the comment area: cursor-paginated top-level comments (hot/time) with like/reply counts and each comment's rpid, optional preview replies, and `root` + `page` expansion of one comment's reply thread.
 
 Anonymous by default: search bootstraps an anonymous cookie automatically and metadata always works.
-Set a SESSDATA cookie to unlock login-gated subtitle tracks (where most AI subtitles live), higher-quality
-play URLs, and the frames preview path. Effectively read-only: the plugin reads metadata, subtitles and
+Set a SESSDATA cookie to unlock login-gated subtitle tracks (where most AI subtitles live) and higher-quality
+play URLs. Effectively read-only: the plugin reads metadata, subtitles and
 frame images only — it never stores or re-uploads videos.
 
 > Unofficial community plugin — not affiliated with DeepSeek or Bilibili.
 >
-> **Harness compatibility**: **0.4.6** is typechecked and tested offline against **DeepSeek Harness 0.3.0-alpha.1**, and verified on **0.2.2-rc.5**, **0.2.0-rc.2**, **0.1.7-rc.2**, and
-> **0.1.6-alpha.2** (Typert API Gateway) from one build. The 0.1.0–0.3.x lines all work —
-> nothing in the plugin uses the 0.1.6+ codec API. Version map in [Compatibility](#compatibility).
+> **Harness compatibility**: **0.4.7** is typechecked (including `tests/`) and tested offline against **DeepSeek Harness 0.3.0-alpha.1**, declaring `engines.dsh: ">=0.1.0-0 <0.4.0-0"` for the 0.1.0–0.3.x range. Earlier releases in this line were live-verified on **0.2.2-rc.5**, **0.2.0-rc.2**, **0.1.7-rc.2**, and **0.1.6-alpha.2** (Typert API Gateway). Version map in [Compatibility](#compatibility).
 
 ## Install
 
@@ -69,7 +67,7 @@ with the structured code `BILIBILI_LOGIN_REQUIRED`. A bare token is fine — the
 | `userAgent` | Chrome 126 desktop UA | User-Agent header. |
 | `requestTimeoutMs` | `30000` | Per-request timeout in ms. |
 | `subtitleLanguage` | `zh-CN` | Preferred subtitle language tag; exact match wins, else the first track. |
-| `searchMaxPageSize` | `20` | Page-size ceiling for `bilibili_search`. |
+| `searchMaxPageSize` | `20` | Page-size ceiling for `bilibili_search` (API maximum 50; default `pageSize` is `min(10, searchMaxPageSize)`). |
 | `subtitleMaxChars` | `80000` | Transcript character cap for `bilibili_subtitles`, value-level with a `truncated` flag and `offset` continuation. |
 | `timeoutMs` | `30000` | Cooperative tool-call timeout budget for standard JSON tools. |
 | `framesTimeoutMs` | `180000` | Cooperative timeout budget in ms for `bilibili_frames` (stream download + ffmpeg extraction). |
@@ -93,18 +91,19 @@ Tools fail with structured errors carrying these codes:
 
 | Code | Meaning |
 |---|---|
-| `BILIBILI_RISK_CONTROL` | `-412` or `-352` risk control. WBI `-352` refreshes signing keys and retries once automatically; an implicit search already retried once with `pubdate`. |
+| `BILIBILI_RISK_CONTROL` | `-412`, `-352`, or HTTP 412 HTML risk control. WBI `-352` refreshes signing keys and retries once automatically; an implicit search already retried once with `pubdate`. |
 | `BILIBILI_FORBIDDEN` | `-403` refused. |
 | `BILIBILI_NOT_FOUND` | `-404` video missing or deleted. |
 | `BILIBILI_LOGIN_REQUIRED` | `-101` needs the login cookie (subtitles, higher-quality play URLs). |
-| `BILIBILI_BAD_REQUEST` | Invalid arguments (e.g. malformed BV/av/short link, missing bvid/oid, or out-of-range multi-part `page`). |
+| `BILIBILI_BAD_REQUEST` | Invalid arguments (e.g. malformed BV/av/short link, invalid `root` rpid, `endSec <= 0`, missing bvid/oid, or out-of-range multi-part `page`). |
 | `BILIBILI_SUBTITLES_UNAVAILABLE` | No accessible track, or an empty subtitle body. |
 | `BILIBILI_PLAYURL_UNAVAILABLE` | No usable mp4 direct URL for this video. |
-| `BILIBILI_FRAMES_UNAVAILABLE` | `bilibili_frames` cannot run in the current environment or mode (no mounted `attachments` store, model does not declare image input, missing `ffmpeg`, stream over 100 MB extract guard, unsupported image type, or zero extracted frames). |
+| `BILIBILI_FRAMES_UNAVAILABLE` | `bilibili_frames` cannot run in the current environment or mode (no mounted `attachments` store, model does not declare image input, missing `ffmpeg`, stream over 100 MB extract guard, missing cover/sprite, unsupported image type, or zero extracted frames). |
 | `BILIBILI_REDIRECT_REFUSED` | A redirect was refused — the credential-safety / SSRF guard. |
-| `BILIBILI_BAD_RESPONSE` | Non-JSON body, or an envelope without a `code` field. |
+| `BILIBILI_TLS_UNTRUSTED` | The HTTPS connection was re-signed by a proxy, antivirus scanner, or local accelerator and this runtime trusts only its built-in CA list — start with `NODE_EXTRA_CA_CERTS` or `NODE_OPTIONS=--use-system-ca` (never put `NODE_OPTIONS` in `~/.dsh/.env`), or point `baseUrl` at an endpoint you control. |
+| `BILIBILI_BAD_RESPONSE` | HTTP 2xx non-JSON body, invalid redirect location, or an envelope without a `code` field. |
 | `BILIBILI_API_ERROR` | Envelope `code` non-zero and not covered by a specific mapping above. |
-| `BILIBILI_REQUEST_FAILED` | Network failure, including timeouts (transient socket resets retry once). |
+| `BILIBILI_REQUEST_FAILED` | Network failure, timeouts, or non-2xx HTTP responses (transient socket resets retry once; carries underlying code e.g. `[ECONNREFUSED]`). |
 | `BILIBILI_WBI_KEYS_UNAVAILABLE` | Signing keys could not be obtained. |
 
 `bilibili_frames` is registered on the plugin's own fiber like the other six tools, so it is
@@ -112,8 +111,8 @@ Tools fail with structured errors carrying these codes:
 things at **execution time**: an `attachments` service in the calling scope, and a model route that
 declares image input. Either one missing fails that single call with a structured error
 (`no attachment service is mounted in this scope` / `does not declare image input`) instead of
-removing the tool from the registry — always visible, failing closed. See the CHANGELOG "fixes"
-section for why.
+removing the tool from the registry — always visible, failing closed. See the CHANGELOG `0.2.3`
+notes for why.
 
 ## Skills
 
@@ -159,29 +158,25 @@ Node 24 or newer (DSH 0.3.0+ requires Node `^24.22.3 || >=26.13.1`):
 
 ```sh
 npm ci
-npm test          # 49 tests, fully offline (mocked HTTP)
-npm run typecheck # runs against the published DeepSeek Harness packages
+npm test          # 59 tests, fully offline (mocked HTTP)
+npm run typecheck # runs against the published DeepSeek Harness packages (src/ + tests/)
 npm run build
 ```
 
 The repo pins its dependency tree in `package-lock.json`, and CI runs exactly these four commands
-(`.github/workflows/ci.yml`). Release steps live in [RELEASE.md](RELEASE.md).
+(`.github/workflows/ci.yml`). Release steps live in [RELEASE.md](https://github.com/moxingovo/dsh-bilibili/blob/main/RELEASE.md).
 
-## Known issue
+## Compatibility notes
 
-Early rc releases of the official DeepSeek Harness packages declare an unpublished peer dependency:
-dsh-agent 0.0.1-rc.1/rc.2 and dsh-session 0.0.1-rc.1/rc.2 list @deepseek-ai/dsh-type-meta, which is not
-on the npm registry. A fresh install whose resolver lands on those versions fails with a 404 for
-@deepseek-ai/dsh-type-meta (reproduced with pnpm 11 and the npmmirror mirror; npm resolves 0.0.1-rc.5
-and succeeds). Workarounds: npm with the committed package-lock.json (`npm ci`), or `dsh plugin add`
-inside an already-installed harness workspace, whose lockfile pins resolvable versions. This is an
-upstream rc-stage publishing issue and disappears once upstream fixes the metadata.
+- **Host compatibility gate (`engines.dsh`) vs npm `peerDependencies`**: DeepSeek Harness `app-boot` checks `engines.dsh` (`>=0.1.0-0 <0.4.0-0`) with `includePrerelease: true` so the 0.1.0–0.3.x line loads cleanly while future `0.4.0` breaking releases are gated. Because npm evaluates `peerDependencies` with `includePrerelease: false`, the package enumerates the verified prerelease version lines up to `<0.4.0-0` to avoid false peer conflicts.
+- **Historical note (`0.0.1-rc.1/rc.2`)**: Early upstream rc packages referenced an unpublished `@deepseek-ai/dsh-type-meta`; use `npm ci` with `package-lock.json` or `dsh plugin add` inside an existing harness workspace if an older resolver picks those versions.
 
 ## Compatibility
 
 | Plugin | DeepSeek Harness | Notes |
 |---|---|---|
-| 0.4.6 | **0.3.0-alpha.1**, 0.2.2-rc.5, 0.2.0-rc.2, 0.1.7-rc.2, 0.1.6-alpha.2 | Declared `host: 'independent'` on all 7 tools (verified via `setHosts` remote-host test), added `retirement` + `interpolate: false` on system prompt (verified on unload), unified all tool arg parsers (`BVID_PATTERN` + `BILIBILI_BAD_REQUEST`) and `frames.ts` errors (`BILIBILI_FRAMES_UNAVAILABLE`), upgraded `devDependencies`/`peerDependencies` and both `ci.yml`/`release.yml` to `0.3.0-alpha.1` & Node 24 (49 tests). |
+| 0.4.7 | **0.3.0-alpha.1** (offline verified); `engines.dsh`: `0.1.0–0.3.x` | Added `engines.dsh` (`>=0.1.0-0 <0.4.0-0`) & `engines.node`, precise prerelease `peerDependencies`, `HarnessError` + `[CODE]` error propagation, `BILIBILI_TLS_UNTRUSTED` diagnostic, `tsconfig.typecheck.json` covering `tests/`, `order: 2150`, `bilibili_frames` cancellation/check-order/route-fallback hardening, HTTP 412 HTML & body-read hardening, and `@types/node` 24 (59 tests). |
+| 0.4.6 | **0.3.0-alpha.1** (offline verified); earlier 0.1.6–0.2.2 live-verified | Declared `host: 'independent'` on all 7 tools (verified via `setHosts` remote-host test), added `retirement` + `interpolate: false` on system prompt (verified on unload), unified all tool arg parsers (`BVID_PATTERN` + `BILIBILI_BAD_REQUEST`) and `frames.ts` errors (`BILIBILI_FRAMES_UNAVAILABLE`), upgraded `devDependencies`/`peerDependencies` and both `ci.yml`/`release.yml` to `0.3.0-alpha.1` & Node 24 (49 tests). |
 | 0.4.5 | 0.2.0-rc.2, 0.1.7-rc.2, 0.1.6-alpha.2 | Isolated caller `AbortSignal` during coalesced WBI/bootstrap requests, cancelled bootstrap response body, added subtitle CDN `response.ok` guard, split `provider.ts` into `http.ts`/`parsers.ts`/`provider.ts`, switched `cookieFile` reads to async `readFile`, cleaned up comments/formatting & unused `tsdown` (46 tests). |
 | 0.4.4 | 0.2.0-rc.2, 0.1.7-rc.2, 0.1.6-alpha.2 | Aligned `bilibili_video`/`bilibili_playurl` `bvid` schema descriptions; added 4 P1/P2 regression tests (44 total); fixed npm homepage (`readmeFilename`) and synchronized bilingual READMEs. |
 | 0.4.3 | 0.2.0-rc.2, 0.1.7-rc.2, 0.1.6-alpha.2 | Real `/x/player/videoshot` sprite sheets, fixed danmaku/comment truncation, dynamic optional peer imports, 5-way concurrent danmaku + 5m cache, WBI `-352` auto-refresh, `av` & `bili2233.cn` support. |
@@ -194,8 +189,8 @@ upstream rc-stage publishing issue and disappears once upstream fixes the metada
 | 0.2.0–0.2.1 | 0.1.0 – 0.1.6 | `bilibili_playurl` and `bilibili_frames` landed here. |
 | 0.1.x | 0.1.0 line | `bilibili_search` / `bilibili_video` / `bilibili_subtitles` only. |
 
-Typecheck, build, and all 49 offline tests pass against `@deepseek-ai/*@0.3.0-alpha.1`.
+Typecheck (covering `src/` and `tests/`), build, and all 59 offline tests pass against `@deepseek-ai/*@0.3.0-alpha.1`.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](https://github.com/moxingovo/dsh-bilibili/blob/main/LICENSE).

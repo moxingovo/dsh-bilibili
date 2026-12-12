@@ -4,13 +4,25 @@
     - id: bilibili
       name: 'dsh-plugin-bilibili'
       config:
+        # 可选：自定义 B 站 API 基地址（支持带路径前缀的反代）
+        # baseUrl: https://api.bilibili.com
+        # 可选：存放裸 SESSDATA 或完整 Cookie 头的文件路径（每次请求热读取，优先于 cookieEnv）
+        # cookieFile: ~/.dsh/bilibili-sessdata.txt
         # 可选：B 站 SESSDATA 登录凭证的环境变量名；留空则匿名
         cookieEnv: BILIBILI_SESSDATA
+        # 可选：bilibili_frames extract 模式使用的 ffmpeg 可执行路径（缺省读 BILI_FFMPEG，再回落 PATH）
+        # ffmpegPath: ffmpeg
+        # 可选：自定义浏览器 User-Agent
+        # userAgent: Mozilla/5.0 ...
         # 单请求超时（毫秒）
         requestTimeoutMs: 30000
+        # 常规 JSON 工具协作超时预算（毫秒）
+        # timeoutMs: 30000
+        # bilibili_frames 协作超时预算（毫秒，覆盖下载与 ffmpeg 抽帧）
+        # framesTimeoutMs: 180000
         # 首选字幕语言标签
         subtitleLanguage: zh-CN
-        # bilibili_search 每页结果数上限
+        # bilibili_search 每页结果数上限（API 上限 50）
         searchMaxPageSize: 20
         # bilibili_subtitles 转录字符上限（超限截断并标记 truncated）
         subtitleMaxChars: 80000

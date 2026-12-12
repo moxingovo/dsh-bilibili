@@ -14,4 +14,4 @@ export declare function extractBvid(text: string): string | undefined;
  * Accepted: `BV...`, `av<digits>`, `https://www.bilibili.com/video/BV...|av...`,
  * share text containing any of them, or `b23.tv/<code>` / `bili2233.cn/<code>`.
  */
-export declare function resolveBvidInput(input: string, signal?: AbortSignal): Promise<string>;
+export declare function resolveBvidInput(input: string, signal?: AbortSignal, userAgent?: string): Promise<string>;

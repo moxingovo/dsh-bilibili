@@ -1,8 +1,10 @@
 /**
  * HTTP transport helpers for Bilibili requests: browser-consistent headers,
  * reverse-proxy-safe URL construction (preserving WBI `%20` signing encoding),
- * single transient-socket retry, and caller-isolated Promise coalescing.
+ * single transient-socket retry, TLS interception diagnostics, and
+ * caller-isolated Promise coalescing.
  */
+import { BilibiliError } from './types.ts';
 /** Default browser-identifying User-Agent header. */
 export declare const BILIBILI_DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
 /**
@@ -29,6 +31,18 @@ export declare function browserHeaders(userAgent: string, extra?: Readonly<Recor
  * `encodeURIComponent` so the wire query matches the signature byte-for-byte.
  */
 export declare function buildApiUrl(baseUrl: string, path: string, params: Readonly<Record<string, string | number>>): URL;
+/** TLS certificate verification codes emitted when a proxy/antivirus re-signs HTTPS. */
+export declare const TLS_INTERCEPTION_CODES: ReadonlySet<string>;
+/** Slice text to at most maxChars UTF-16 code units without splitting a surrogate pair. */
+export declare function safeSlice(text: string, maxChars: number): string;
+/** Safely cancel an unread response body without leaking unhandled rejections. */
+export declare function cancelBody(response: Response): void;
+/**
+ * Convert a transport-layer failure into a structured BilibiliError, surfacing
+ * TLS middlebox interception as `BILIBILI_TLS_UNTRUSTED` and appending the
+ * underlying error code (e.g. `[ECONNREFUSED]`) on general network failures.
+ */
+export declare function requestFailure(cause: unknown, target: string | URL, label?: string): BilibiliError;
 /**
  * Execute one idempotent GET with a per-attempt timeout and one short backoff
  * retry on transient socket failures. Caller cancellation aborts immediately.

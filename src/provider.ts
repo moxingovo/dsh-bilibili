@@ -14,9 +14,13 @@ import {
   BILIBILI_BROWSER_HEADERS,
   BILIBILI_DEFAULT_USER_AGENT,
   CoalescedTask,
+  TLS_INTERCEPTION_CODES,
   browserHeaders,
   buildApiUrl,
+  cancelBody,
   fetchWithRetry,
+  requestFailure,
+  safeSlice,
 } from './http.ts'
 import {
   businessError,
@@ -59,8 +63,11 @@ export {
   BILIBILI_BROWSER_HEADERS,
   BILIBILI_DEFAULT_USER_AGENT,
   CoalescedTask,
+  TLS_INTERCEPTION_CODES,
   browserHeaders,
   buildApiUrl,
+  requestFailure,
+  safeSlice,
 } from './http.ts'
 export {
   decodeXmlEntities,
@@ -250,17 +257,22 @@ export class BilibiliOfficialProvider {
       response = await fetchWithRetry(absolute, { redirect: 'manual', headers: browserHeaders(this.userAgent()) }, timeoutMs, signal)
     } catch (cause: unknown) {
       if (signal?.aborted === true) throw cause
-      throw new BilibiliError('bilibili image fetch failed: ' + String(cause), 'BILIBILI_REQUEST_FAILED', { cause })
+      throw requestFailure(cause, absolute, 'bilibili image fetch failed')
     }
     if (response.status >= 300 && response.status < 400) {
-      void response.body?.cancel()
+      cancelBody(response)
       throw new BilibiliError('bilibili refused an image redirect (HTTP ' + String(response.status) + ')', 'BILIBILI_REDIRECT_REFUSED')
     }
     if (!response.ok) {
-      void response.body?.cancel()
+      cancelBody(response)
       throw new BilibiliError('bilibili image returned HTTP ' + String(response.status), 'BILIBILI_REQUEST_FAILED')
     }
-    return new Uint8Array(await response.arrayBuffer())
+    try {
+      return new Uint8Array(await response.arrayBuffer())
+    } catch (cause: unknown) {
+      if (signal?.aborted === true) throw cause
+      throw requestFailure(cause, absolute, 'bilibili image read failed')
+    }
   }
 
   /** WBI-signed player metadata for one video page (used for subtitle tracks). */
@@ -436,18 +448,23 @@ export class BilibiliOfficialProvider {
       response = await fetchWithRetry(url, { redirect: 'manual', headers }, timeoutMs, signal)
     } catch (cause: unknown) {
       if (signal?.aborted === true) throw cause
-      throw new BilibiliError('bilibili request failed: ' + String(cause), 'BILIBILI_REQUEST_FAILED', { cause })
+      throw requestFailure(cause, url)
     }
     this.captureCookies(response)
     if (response.status >= 300 && response.status < 400) {
-      void response.body?.cancel()
+      cancelBody(response)
       throw new BilibiliError('bilibili refused a redirect (HTTP ' + String(response.status) + ') from ' + url.host, 'BILIBILI_REDIRECT_REFUSED')
     }
     if (!response.ok) {
-      void response.body?.cancel()
+      cancelBody(response)
       throw new BilibiliError('bilibili returned HTTP ' + String(response.status), 'BILIBILI_REQUEST_FAILED')
     }
-    return await response.text()
+    try {
+      return await response.text()
+    } catch (cause: unknown) {
+      if (signal?.aborted === true) throw cause
+      throw requestFailure(cause, url)
+    }
   }
 
   /** Sign parameters with WBI keys and automatically refresh keys once on -352 risk-control rejection. */
@@ -462,7 +479,7 @@ export class BilibiliOfficialProvider {
       return await this.requestJson(path, signed, signal)
     } catch (error: unknown) {
       if (error instanceof BilibiliError && error.bilibiliCode === -352) {
-        this.wbiKeyPair = undefined
+        if (this.wbiKeyPair === pair) this.wbiKeyPair = undefined
         const fresh = await this.resolveWbiKeys(signal)
         const resigned = wbiSign(rawParams, fresh.imgKey, fresh.subKey, this.nowSec())
         return await this.requestJson(path, resigned, signal)
@@ -492,23 +509,49 @@ export class BilibiliOfficialProvider {
       response = await fetchWithRetry(url, { redirect: 'manual', headers }, timeoutMs, signal)
     } catch (cause: unknown) {
       if (signal?.aborted === true) throw cause
-      throw new BilibiliError('bilibili request failed: ' + String(cause), 'BILIBILI_REQUEST_FAILED', { cause })
+      throw requestFailure(cause, url)
     }
     this.captureCookies(response)
     if (response.status >= 300 && response.status < 400) {
-      void response.body?.cancel()
+      cancelBody(response)
       throw new BilibiliError('bilibili refused a redirect (HTTP ' + String(response.status) + ') from ' + url.host, 'BILIBILI_REDIRECT_REFUSED')
+    }
+    let rawText: string
+    try {
+      rawText = await response.text()
+    } catch (cause: unknown) {
+      if (signal?.aborted === true) throw cause
+      throw requestFailure(cause, url)
     }
     let body: unknown
     try {
-      body = await response.json()
+      body = JSON.parse(rawText)
     } catch (cause: unknown) {
+      if (!response.ok) {
+        const snippet = safeSlice(rawText.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim(), 160)
+        const detail = snippet.length > 0 ? ': ' + snippet : ''
+        if (response.status === 412) {
+          throw new BilibiliError('bilibili risk control rejected the request (HTTP 412)' + detail, 'BILIBILI_RISK_CONTROL', { cause, bilibiliCode: -412 })
+        }
+        throw new BilibiliError('bilibili returned HTTP ' + String(response.status) + detail, 'BILIBILI_REQUEST_FAILED', { cause })
+      }
       throw new BilibiliError('bilibili response was not JSON (HTTP ' + String(response.status) + ')', 'BILIBILI_BAD_RESPONSE', { cause })
+    }
+    if (!response.ok && (typeof body !== 'object' || body === null || Array.isArray(body) || typeof (body as Record<string, unknown>).code !== 'number')) {
+      const snippet = safeSlice(rawText.replace(/\s+/g, ' ').trim(), 160)
+      const detail = snippet.length > 0 ? ': ' + snippet : ''
+      if (response.status === 412) {
+        throw new BilibiliError('bilibili risk control rejected the request (HTTP 412)' + detail, 'BILIBILI_RISK_CONTROL', { bilibiliCode: -412 })
+      }
+      throw new BilibiliError('bilibili returned HTTP ' + String(response.status) + detail, 'BILIBILI_REQUEST_FAILED')
     }
     const envelope = narrowEnvelope(body)
     // nav 在未登录时返回 -101, 但 data.wbi_img 仍然可用 —— WBI 签名必需的密钥
     // 就在这里, 所以 nav 必须容忍业务错误码。
     if (envelope.code !== 0 && !allowBusinessError) throw businessError(envelope)
+    if (!response.ok && !allowBusinessError) {
+      throw new BilibiliError('bilibili returned HTTP ' + String(response.status), 'BILIBILI_REQUEST_FAILED')
+    }
     return envelope.data
   }
 
@@ -524,18 +567,23 @@ export class BilibiliOfficialProvider {
       response = await fetchWithRetry(url, { redirect: 'manual', headers }, timeoutMs, signal)
     } catch (cause: unknown) {
       if (signal?.aborted === true) throw cause
-      throw new BilibiliError('bilibili request failed: ' + String(cause), 'BILIBILI_REQUEST_FAILED', { cause })
+      throw requestFailure(cause, url)
     }
     this.captureCookies(response)
     if (response.status >= 300 && response.status < 400) {
-      void response.body?.cancel()
+      cancelBody(response)
       throw new BilibiliError('bilibili refused a redirect (HTTP ' + String(response.status) + ') from ' + url.host, 'BILIBILI_REDIRECT_REFUSED')
     }
     if (!response.ok) {
-      void response.body?.cancel()
+      cancelBody(response)
       throw new BilibiliError('bilibili returned HTTP ' + String(response.status), 'BILIBILI_REQUEST_FAILED')
     }
-    return new Uint8Array(await response.arrayBuffer())
+    try {
+      return new Uint8Array(await response.arrayBuffer())
+    } catch (cause: unknown) {
+      if (signal?.aborted === true) throw cause
+      throw requestFailure(cause, url)
+    }
   }
 
   /** Resolve the WBI key pair, reusing a fresh cached pair and coalescing concurrent nav requests. */
@@ -563,19 +611,26 @@ export class BilibiliOfficialProvider {
       response = await fetchWithRetry(url, { redirect: 'manual', headers: browserHeaders(this.userAgent(), { accept: 'application/json' }) }, timeoutMs, signal)
     } catch (cause: unknown) {
       if (signal?.aborted === true) throw cause
-      throw new BilibiliError('bilibili subtitle fetch failed: ' + String(cause), 'BILIBILI_REQUEST_FAILED', { cause })
+      throw requestFailure(cause, url, 'bilibili subtitle fetch failed')
     }
     if (response.status >= 300 && response.status < 400) {
-      void response.body?.cancel()
+      cancelBody(response)
       throw new BilibiliError('bilibili refused a subtitle redirect (HTTP ' + String(response.status) + ')', 'BILIBILI_REDIRECT_REFUSED')
     }
     if (!response.ok) {
-      void response.body?.cancel()
+      cancelBody(response)
       throw new BilibiliError('bilibili subtitle CDN returned HTTP ' + String(response.status), 'BILIBILI_REQUEST_FAILED')
+    }
+    let rawText: string
+    try {
+      rawText = await response.text()
+    } catch (cause: unknown) {
+      if (signal?.aborted === true) throw cause
+      throw requestFailure(cause, url, 'bilibili subtitle read failed')
     }
     let body: unknown
     try {
-      body = await response.json()
+      body = JSON.parse(rawText)
     } catch (cause: unknown) {
       throw new BilibiliError('bilibili subtitle response was not JSON (HTTP ' + String(response.status) + ')', 'BILIBILI_BAD_RESPONSE', { cause })
     }
@@ -596,7 +651,7 @@ export class BilibiliOfficialProvider {
           headers: browserHeaders(this.userAgent()),
         }, timeoutMs, sharedSignal)
         this.captureCookies(response)
-        void response.body?.cancel()
+        cancelBody(response)
       } catch {
         // Only the bootstrap fetch is swallowed: the homepage cookie is an
         // availability aid, never a precondition for execution.
@@ -643,9 +698,9 @@ export class BilibiliOfficialProvider {
    * @returns the credential text, or undefined for anonymous access.
    */
   private async resolveCookie(): Promise<string | undefined> {
-    const literal = this.options.cookie
+    const literal = this.options.cookie?.trim()
     if (literal !== undefined && literal.length > 0) return literal
-    const file = this.options.cookieFile
+    const file = this.options.cookieFile?.trim()
     if (file !== undefined && file.length > 0) {
       try {
         const text = (await readFile(file, 'utf8')).trim()
@@ -654,9 +709,9 @@ export class BilibiliOfficialProvider {
         // A missing or unreadable file is not an error: fall through to the environment.
       }
     }
-    const envName = this.options.cookieEnv
+    const envName = this.options.cookieEnv?.trim()
     if (envName !== undefined && envName.length > 0) {
-      const value = process.env[envName]
+      const value = process.env[envName]?.trim()
       if (value !== undefined && value.length > 0) return value
     }
     return undefined

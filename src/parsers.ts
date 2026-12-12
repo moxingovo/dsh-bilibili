@@ -347,6 +347,7 @@ function videoUrl(bvid: string): string {
 /** Decode the minimal XML entities bilibili emits inside danmaku text. */
 export function decodeXmlEntities(value: string): string {
   return value
+    .replace(/&nbsp;/g, ' ')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
@@ -479,6 +480,9 @@ export function parseDanmakuSegment(bytes: Uint8Array): BilibiliDanmakuEntry[] {
           } else if (elemWire === 2) {
             const elementLength = readVarint(elemBytes, elemCursor)
             const start = elemCursor.position
+            if (start + elementLength > elemBytes.length) {
+              throw new BilibiliError('danmaku protobuf field is truncated', 'BILIBILI_BAD_RESPONSE')
+            }
             elemCursor.position = start + elementLength
             if (elemField === 6) sender = decoder.decode(elemBytes.subarray(start, elemCursor.position))
             else if (elemField === 7) text = decoder.decode(elemBytes.subarray(start, elemCursor.position))

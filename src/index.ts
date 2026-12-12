@@ -10,12 +10,12 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import { BilibiliOfficialProvider, BILIBILI_DEFAULT_BASE_URL, BILIBILI_DEFAULT_REQUEST_TIMEOUT_MS, BILIBILI_DEFAULT_SUBTITLE_LANGUAGE, BILIBILI_DEFAULT_USER_AGENT } from './provider.ts'
+import { BilibiliOfficialProvider, BILIBILI_DEFAULT_BASE_URL, BILIBILI_DEFAULT_REQUEST_TIMEOUT_MS, BILIBILI_DEFAULT_SUBTITLE_LANGUAGE, BILIBILI_DEFAULT_USER_AGENT, BILIBILI_SEARCH_MAX_PAGE_SIZE } from './provider.ts'
 import { applyBilibiliSearchTool, applyBilibiliVideoTool, applyBilibiliSubtitleTool, applyBilibiliPlayUrlTool, BILIBILI_SUBTITLES_MAX_CHARS } from './tools.ts'
 import { applyBilibiliFramesTool } from './frames.ts'
 import { applyBilibiliDanmakuTool, applyBilibiliCommentsTool, BILIBILI_DANMAKU_MAX_CHARS, BILIBILI_COMMENTS_MAX_CHARS } from './social.ts'
 
-export { BilibiliOfficialProvider, BILIBILI_BROWSER_HEADERS, BILIBILI_COOKIE_BOOTSTRAP_URL, BILIBILI_DANMAKU_CACHE_TTL_MS, BILIBILI_DANMAKU_CONCURRENCY, BILIBILI_DANMAKU_MAX_SEGMENTS, BILIBILI_DEFAULT_BASE_URL, BILIBILI_DEFAULT_REQUEST_TIMEOUT_MS, BILIBILI_DEFAULT_SUBTITLE_LANGUAGE, BILIBILI_DEFAULT_USER_AGENT, BILIBILI_PROVIDER_ID, BILIBILI_SEARCH_MAX_PAGE_SIZE, BILIBILI_WBI_KEY_TTL_MS, browserHeaders, buildApiUrl, mapSearchData, mapVideoData, mapVideoshotData, parseSubtitleCues, previewPicOf, selectSubtitleTrack, subtitleTracks } from './provider.ts'
+export { BilibiliOfficialProvider, BILIBILI_BROWSER_HEADERS, BILIBILI_COOKIE_BOOTSTRAP_URL, BILIBILI_DANMAKU_CACHE_TTL_MS, BILIBILI_DANMAKU_CONCURRENCY, BILIBILI_DANMAKU_MAX_SEGMENTS, BILIBILI_DEFAULT_BASE_URL, BILIBILI_DEFAULT_REQUEST_TIMEOUT_MS, BILIBILI_DEFAULT_SUBTITLE_LANGUAGE, BILIBILI_DEFAULT_USER_AGENT, BILIBILI_PROVIDER_ID, BILIBILI_SEARCH_MAX_PAGE_SIZE, BILIBILI_WBI_KEY_TTL_MS, TLS_INTERCEPTION_CODES, browserHeaders, buildApiUrl, mapSearchData, mapVideoData, mapVideoshotData, parseSubtitleCues, previewPicOf, requestFailure, selectSubtitleTrack, subtitleTracks } from './provider.ts'
 export { avToBv, extractBvid, resolveBvidInput } from './links.ts'
 export type { BilibiliOfficialProviderOptions } from './provider.ts'
 export { BilibiliError } from './types.ts'
@@ -61,6 +61,7 @@ export {
   presentSubtitleResult,
   presentVideoCall,
   presentVideoResult,
+  rethrowBilibiliToolError,
   subtitleOutput,
 } from './tools.ts'
 export type { BilibiliPlayUrlArgs, BilibiliSearchArgs, BilibiliSubtitleOutput } from './tools.ts'
@@ -77,6 +78,7 @@ export {
   imageMediaTypeOf,
   parseFramesArgs,
   resolveFfmpegCommand,
+  runCommand,
 } from './frames.ts'
 export type { BilibiliFrameImage, BilibiliFrameMode, BilibiliFramesArgs, BilibiliFramesOptions, BilibiliFramesValue } from './frames.ts'
 export {
@@ -151,7 +153,7 @@ export const Config: z<Config> = z.object({
   userAgent: z.string(),
   requestTimeoutMs: z.number().min(1).default(BILIBILI_DEFAULT_REQUEST_TIMEOUT_MS),
   subtitleLanguage: z.string().default(BILIBILI_DEFAULT_SUBTITLE_LANGUAGE),
-  searchMaxPageSize: z.number().step(1).min(1).default(20),
+  searchMaxPageSize: z.number().step(1).min(1).max(BILIBILI_SEARCH_MAX_PAGE_SIZE).default(20),
   subtitleMaxChars: z.number().step(1).min(1).default(BILIBILI_SUBTITLES_MAX_CHARS),
   timeoutMs: z.number().step(1).min(1).default(DEFAULT_BILIBILI_TOOL_TIMEOUT_MS),
   framesTimeoutMs: z.number().step(1).min(1).default(DEFAULT_BILIBILI_FRAMES_TIMEOUT_MS),
@@ -160,9 +162,11 @@ export const Config: z<Config> = z.object({
 /** Complete config after schemastery applies every field default. */
 type ResolvedConfig = Required<Config>
 
-/** A non-blank string reading of an optional config value. */
+/** A non-blank trimmed string reading of an optional config value. */
 function configured(value: string | undefined): string | undefined {
-  return value !== undefined && value.length > 0 ? value : undefined
+  if (value === undefined) return undefined
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : undefined
 }
 
 /** The model-facing guidance registered with the system prompt. */
@@ -184,28 +188,29 @@ export function apply(ctx: Context, config: Config): void {
     }
   }
   const literalCookie = configured(resolved.cookie)
-  const cookieEnvName = resolved.cookieEnv
+  const cookieEnvName = configured(resolved.cookieEnv)
   const cookieFile = configured(resolved.cookieFile)
+  const userAgent = configured(resolved.userAgent) ?? BILIBILI_DEFAULT_USER_AGENT
   const provider = new BilibiliOfficialProvider({
     baseUrl: baseUrl ?? BILIBILI_DEFAULT_BASE_URL,
     ...literalCookie === undefined ? {} : { cookie: literalCookie },
     ...cookieFile === undefined ? {} : { cookieFile },
-    cookieEnv: cookieEnvName,
-    userAgent: configured(resolved.userAgent) ?? BILIBILI_DEFAULT_USER_AGENT,
+    ...cookieEnvName === undefined ? {} : { cookieEnv: cookieEnvName },
+    userAgent,
     requestTimeoutMs: resolved.requestTimeoutMs,
     subtitleLanguage: configured(resolved.subtitleLanguage) ?? BILIBILI_DEFAULT_SUBTITLE_LANGUAGE,
   })
   ctx.systemPrompt.section({
     name: 'tool:bilibili',
-    order: 111,
+    order: 2150,
     interpolate: false,
     text: GUIDANCE,
     retirement: 'The Bilibili tools are no longer available. Their guidance no longer applies.',
   })
   applyBilibiliSearchTool(ctx, provider, resolved.searchMaxPageSize, resolved.timeoutMs)
-  applyBilibiliVideoTool(ctx, provider, resolved.timeoutMs)
-  applyBilibiliSubtitleTool(ctx, provider, resolved.subtitleMaxChars, resolved.timeoutMs)
-  applyBilibiliPlayUrlTool(ctx, provider, resolved.timeoutMs)
+  applyBilibiliVideoTool(ctx, provider, resolved.timeoutMs, userAgent)
+  applyBilibiliSubtitleTool(ctx, provider, resolved.subtitleMaxChars, resolved.timeoutMs, userAgent)
+  applyBilibiliPlayUrlTool(ctx, provider, resolved.timeoutMs, userAgent)
   // bilibili_frames is registered on THIS fiber, not inside an
   // `ctx.inject(['attachments'], …)` child. A Cordis child fiber's
   // registrations are visible only to that child's own descendants, so a tool
@@ -219,7 +224,8 @@ export function apply(ctx: Context, config: Config): void {
   applyBilibiliFramesTool(ctx, provider, effectiveFramesTimeout, {
     ...(ffmpegPath === undefined ? {} : { ffmpegPath }),
     requestTimeoutMs: resolved.requestTimeoutMs,
+    userAgent,
   })
-  applyBilibiliDanmakuTool(ctx, provider, resolved.timeoutMs)
-  applyBilibiliCommentsTool(ctx, provider, resolved.timeoutMs)
+  applyBilibiliDanmakuTool(ctx, provider, resolved.timeoutMs, userAgent)
+  applyBilibiliCommentsTool(ctx, provider, resolved.timeoutMs, userAgent)
 }

@@ -18,14 +18,12 @@
   可选附带预览回复，并用 `root` + `page` 展开某条评论的楼中楼。
 
 默认匿名可用：搜索自带匿名 cookie 引导，元数据始终可用。配置 SESSDATA 后解锁登录可见字幕轨
-（多数 AI 字幕都在这一层）、更高清晰度直链与预览帧路径。实际是只读的：插件只读元数据、字幕与
+（多数 AI 字幕都在这一层）与更高清晰度直链。实际是只读的：插件只读元数据、字幕与
 帧画面，绝不存储或再上传视频。
 
 > 非官方社区插件，与 DeepSeek、哔哩哔哩官方均无关。
 >
-> **Harness 兼容性**：**0.4.6** 已针对 **DeepSeek Harness 0.3.0-alpha.1** 完成类型检查与全量离线测试，并已在 **0.2.2-rc.5**、**0.2.0-rc.2**、**0.1.7-rc.2** 与 **0.1.6-alpha.2**
-> （Typert API Gateway）上验证，同一份构建同时服务全线；0.1.0–0.3.x 线同样可用 ——
-> 本插件不使用 0.1.6+ 的 codec API。版本对照见[兼容性](#兼容性)。
+> **Harness 兼容性**：**0.4.7** 已针对 **DeepSeek Harness 0.3.0-alpha.1** 完成全量类型检查（含 `tests/`）与离线测试，并声明 `engines.dsh: ">=0.1.0-0 <0.4.0-0"` 覆盖 0.1.0–0.3.x 范围；本系列早期版本已在 **0.2.2-rc.5**、**0.2.0-rc.2**、**0.1.7-rc.2** 与 **0.1.6-alpha.2**（Typert API Gateway）上实机验证。版本对照见[兼容性](#兼容性)。
 
 ## 安装
 
@@ -71,7 +69,7 @@ BILIBILI_SESSDATA=<你的裸 token>
 | `userAgent` | Chrome 126 桌面 UA | User-Agent 头。 |
 | `requestTimeoutMs` | `30000` | 单请求超时，毫秒。 |
 | `subtitleLanguage` | `zh-CN` | 首选字幕语言标签；精确匹配优先，否则取第一条轨。 |
-| `searchMaxPageSize` | `20` | `bilibili_search` 页大小上限。 |
+| `searchMaxPageSize` | `20` | `bilibili_search` 页大小上限（API 上限 50；默认 `pageSize` 为 `min(10, searchMaxPageSize)`）。 |
 | `subtitleMaxChars` | `80000` | `bilibili_subtitles` 文稿字符上限，支持 `offset` 分段续读。 |
 | `timeoutMs` | `30000` | 常规 JSON 工具协作超时预算，毫秒。 |
 | `framesTimeoutMs` | `180000` | `bilibili_frames` 协作超时预算（覆盖视频流下载与 ffmpeg 抽帧），毫秒。 |
@@ -94,25 +92,26 @@ BILIBILI_SESSDATA=<你的裸 token>
 
 | 代码 | 含义 |
 |---|---|
-| `BILIBILI_RISK_CONTROL` | `-412` 或 `-352` 风控。WBI `-352` 已自动刷新签名密钥重试一次；隐式搜索已自动用 `pubdate` 重试过一次。 |
+| `BILIBILI_RISK_CONTROL` | `-412`、`-352` 或 HTTP 412 HTML 风控。WBI `-352` 已自动刷新签名密钥重试一次；隐式搜索已自动用 `pubdate` 重试过一次。 |
 | `BILIBILI_FORBIDDEN` | `-403` 被拒绝。 |
 | `BILIBILI_NOT_FOUND` | `-404` 视频不存在或已删除。 |
 | `BILIBILI_LOGIN_REQUIRED` | `-101` 需要登录 cookie（字幕、更高清晰度直链）。 |
-| `BILIBILI_BAD_REQUEST` | 参数非法（如无效 BV/av/短链、缺少 bvid/oid 或分 P 序号 `page` 越界）。 |
+| `BILIBILI_BAD_REQUEST` | 参数非法（如无效 BV/av/短链、非法 `root` rpid、`endSec <= 0`、缺少 bvid/oid 或分 P 序号 `page` 越界）。 |
 | `BILIBILI_SUBTITLES_UNAVAILABLE` | 无可访问字幕轨，或字幕体为空。 |
 | `BILIBILI_PLAYURL_UNAVAILABLE` | 该视频没有可用 mp4 直链。 |
-| `BILIBILI_FRAMES_UNAVAILABLE` | `bilibili_frames` 无法在当前环境或模式下运行（未挂载 `attachments`、当前模型未声明图片输入、缺少 `ffmpeg`、视频流超过 100MB 保护、图片格式不受支持或抽帧无产出）。 |
+| `BILIBILI_FRAMES_UNAVAILABLE` | `bilibili_frames` 无法在当前环境或模式下运行（未挂载 `attachments`、当前模型未声明图片输入、缺少 `ffmpeg`、视频流超过 100MB 保护、缺少封面/雪碧图、图片格式不受支持或抽帧无产出）。 |
 | `BILIBILI_REDIRECT_REFUSED` | 出现重定向被拒 —— 凭据与 SSRF 安全保护生效。 |
-| `BILIBILI_BAD_RESPONSE` | 非 JSON 响应，或信封缺 `code` 字段。 |
+| `BILIBILI_TLS_UNTRUSTED` | HTTPS 被代理/杀软/本地加速器重签，而本运行时只信内置 CA —— 启动环境设置 `NODE_EXTRA_CA_CERTS` 或 `NODE_OPTIONS=--use-system-ca`（**勿写入** `~/.dsh/.env`），或改用自有反代 `baseUrl`。 |
+| `BILIBILI_BAD_RESPONSE` | HTTP 2xx 非 JSON 响应、畸形跳转 Location，或信封缺 `code` 字段。 |
 | `BILIBILI_API_ERROR` | 信封 `code` 非 0 且不属于上面这些具体映射。 |
-| `BILIBILI_REQUEST_FAILED` | 网络失败，含超时（瞬断自动重试一次）。 |
+| `BILIBILI_REQUEST_FAILED` | 网络失败、超时或非 2xx HTTP 响应（瞬断自动重试一次；附带底层错误码如 `[ECONNREFUSED]`）。 |
 | `BILIBILI_WBI_KEYS_UNAVAILABLE` | 拿不到签名密钥。 |
 
 `bilibili_frames` 与其余六个工具一样注册在插件自身的 fiber 上，因此**在所有挂载了本插件的
 位置都可见**（宿主域的 profile bundles 挂载也算）。它在**执行时**才需要两样东西：当前作用域
 挂载了 `attachments` 服务，且当前模型路由声明了图片输入。任一缺失都会让那一次调用返回结构化
 错误（`no attachment service is mounted in this scope` / `does not declare image input`），
-而不是让工具从注册表里消失 —— 取舍是"始终可见、失败即报"，见 CHANGELOG 的「修复」一节。
+而不是让工具从注册表里消失 —— 取舍是"始终可见、失败即报"，见 CHANGELOG 的 `0.2.3` 说明。
 
 ## 技能
 
@@ -152,28 +151,25 @@ cp -r node_modules/dsh-plugin-bilibili/skills/* ~/.dsh/skills/
 
 ```sh
 npm ci
-npm test          # 49 项，完全离线（HTTP 全部 mock）
-npm run typecheck # 针对已发布的 DeepSeek Harness 包执行
+npm test          # 59 项，完全离线（HTTP 全部 mock）
+npm run typecheck # 针对已发布的 DeepSeek Harness 包执行（含 src/ 与 tests/）
 npm run build
 ```
 
 仓库用 `package-lock.json` 钉死依赖树，CI 跑的就是上面这四条命令
 （`.github/workflows/ci.yml`）。发布流程见 [RELEASE.md](../RELEASE.md)。
 
-## 已知问题
+## 兼容性说明
 
-DeepSeek Harness 官方包的早期 rc 版本声明了未发布的 peer 依赖：dsh-agent 0.0.1-rc.1/rc.2 与
-dsh-session 0.0.1-rc.1/rc.2 引用了 @deepseek-ai/dsh-type-meta，该包不在 npm 注册表上。全新安装
-时若解析器落到这些版本，会以 @deepseek-ai/dsh-type-meta 的 404 失败（已在 pnpm 11 与
-npmmirror 镜像复现；npm 解析到 0.0.1-rc.5 所以成功）。对策：用 npm 配合仓库内的
-`package-lock.json`（`npm ci`），或在已装好 harness 的工作区内执行 `dsh plugin add` —— 其
-lockfile 已锁定可用版本。这是上游 rc 阶段的发布问题，上游修复元数据后自动消失。
+- **宿主版本门禁（`engines.dsh`）与 npm `peerDependencies`**：DeepSeek Harness 的 `app-boot` 优先按 `includePrerelease: true` 检查 `engines.dsh`（`>=0.1.0-0 <0.4.0-0`），确保 0.1.0–0.3.x 正常加载并在未来 `0.4.0` 破坏性更新时拦截。npm 解析 `peerDependencies` 默认 `includePrerelease: false`，因此本包在 `peerDependencies` 中显式覆盖各已验证预发布版本线并设置 `<0.4.0-0` 上界。
+- **历史备注（`0.0.1-rc.1/rc.2`）**：上游极早期 rc 包曾引用未发布的 `@deepseek-ai/dsh-type-meta`；若旧解析器命中这些版本，请使用 `npm ci` 或在已有 harness 工作区内执行 `dsh plugin add`。
 
 ## 兼容性
 
 | 插件版本 | DeepSeek Harness | 说明 |
 |---|---|---|
-| 0.4.6 | **0.3.0-alpha.1**、0.2.2-rc.5、0.2.0-rc.2、0.1.7-rc.2、0.1.6-alpha.2 | 全部 7 个工具声明 `host: 'independent'`（补齐 `setHosts` 远端主机测试）、系统提示词补充 `retirement` 与 `interpolate: false`（补齐卸载退役测试）、统一全部工具入口（`BVID_PATTERN` + `BILIBILI_BAD_REQUEST`）与 `frames.ts` 结构化错误（`BILIBILI_FRAMES_UNAVAILABLE`）、升级依赖及 `ci.yml`/`release.yml` 至 `0.3.0-alpha.1` 与 Node 24（共 49 项单测）。 |
+| 0.4.7 | **0.3.0-alpha.1**（离线验证）；`engines.dsh`: `0.1.0–0.3.x` | 新增 `engines.dsh`（`>=0.1.0-0 <0.4.0-0`）与 `engines.node`、修正 prerelease `peerDependencies`、工具出口贯通 `HarnessError` 与 `[CODE]` 前缀、新增 `BILIBILI_TLS_UNTRUSTED` 诊断、`typecheck` 覆盖 `tests/`、提示词 `order: 2150`、加固 `bilibili_frames` 取消/顺序/路由解析与 HTTP 412 HTML/响应体读异常，升级 `@types/node` 至 24（共 59 项单测）。 |
+| 0.4.6 | **0.3.0-alpha.1**（离线验证）；早期 0.1.6–0.2.2 实机验证 | 全部 7 个工具声明 `host: 'independent'`（补齐 `setHosts` 远端主机测试）、系统提示词补充 `retirement` 与 `interpolate: false`（补齐卸载退役测试）、统一全部工具入口（`BVID_PATTERN` + `BILIBILI_BAD_REQUEST`）与 `frames.ts` 结构化错误（`BILIBILI_FRAMES_UNAVAILABLE`）、升级依赖及 `ci.yml`/`release.yml` 至 `0.3.0-alpha.1` 与 Node 24（共 49 项单测）。 |
 | 0.4.5 | 0.2.0-rc.2、0.1.7-rc.2、0.1.6-alpha.2 | 解耦并发 WBI/bootstrap 去重的共享 `AbortSignal`、释放匿名引导响应体、补齐字幕 CDN 状态码校验、将 `provider.ts` 拆分为 `http.ts`/`parsers.ts`/`provider.ts`、`cookieFile` 改用异步 `readFile`、修正注释格式并移除未使用依赖 `tsdown`（共 46 项单测）。 |
 | 0.4.4 | 0.2.0-rc.2、0.1.7-rc.2、0.1.6-alpha.2 | 统一 `bilibili_video`/`bilibili_playurl` 的 `bvid` 参数描述；补齐 4 项 P1/P2 回归单测（共 44 项）；修复 npm 默认展示中文页问题并全面同步中英文 README。 |
 | 0.4.3 | 0.2.0-rc.2、0.1.7-rc.2、0.1.6-alpha.2 | 接入真实 `/x/player/videoshot` 雪碧图、修复弹幕/评论截断与翻页偏移、可选依赖按需动态导入、5 路并发弹幕与 5 分钟缓存、WBI `-352` 自动刷新重试、支持 `av` 号与 `bili2233.cn` 短链。 |
@@ -186,7 +182,7 @@ lockfile 已锁定可用版本。这是上游 rc 阶段的发布问题，上游�
 | 0.2.0–0.2.1 | 0.1.0 – 0.1.6 | `bilibili_playurl` 与 `bilibili_frames` 在这一段落地。 |
 | 0.1.x | 0.1.0 线 | 只有 `bilibili_search` / `bilibili_video` / `bilibili_subtitles`。 |
 
-typecheck、build 与全部 49 项离线测试针对 `@deepseek-ai/*@0.3.0-alpha.1` 通过。
+typecheck（覆盖 `src/` 与 `tests/`）、build 与全部 59 项离线测试针对 `@deepseek-ai/*@0.3.0-alpha.1` 通过。
 
 ## 许可证
 

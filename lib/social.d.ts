@@ -98,6 +98,6 @@ export declare function commentsValue(items: readonly BilibiliComment[], args: B
     shown: number;
 };
 /** Register the bilibili_danmaku tool. */
-export declare function applyBilibiliDanmakuTool(ctx: Context, service: BilibiliProviderLike, timeoutMs: number): void;
+export declare function applyBilibiliDanmakuTool(ctx: Context, service: BilibiliProviderLike, timeoutMs: number, userAgent?: string): void;
 /** Register the bilibili_comments tool. */
-export declare function applyBilibiliCommentsTool(ctx: Context, service: BilibiliProviderLike, timeoutMs: number): void;
+export declare function applyBilibiliCommentsTool(ctx: Context, service: BilibiliProviderLike, timeoutMs: number, userAgent?: string): void;

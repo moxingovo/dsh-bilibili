@@ -40,6 +40,8 @@ export interface BilibiliFramesOptions {
     ffmpegEnv?: string;
     /** Per-request stream download timeout (ms); defaults to 60_000. */
     requestTimeoutMs?: number;
+    /** Custom User-Agent forwarded to short-link expansion and stream downloads. */
+    userAgent?: string;
 }
 /**
  * Resolve the ffmpeg executable the `extract` mode runs.
@@ -100,11 +102,17 @@ export declare function parseFramesArgs(args: {
 /** Map a raw image URL (stripping query/hash) to a declared media type by extension; jpeg fallback. */
 export declare function imageMediaTypeOf(url: string): ImageMediaType;
 /**
+ * Run one command to completion while bounding buffered output and preserving
+ * AbortSignal cancellation semantics (cancelled invocations propagate their
+ * abort reason rather than turning into `BILIBILI_FRAMES_UNAVAILABLE`).
+ */
+export declare function runCommand(command: string, args: readonly string[], signal?: AbortSignal): Promise<string>;
+/**
  * Stream a video URL directly to disk with a per-request timeout and an
  * enforced live byte ceiling so missing/zero API `size` metadata can never
  * bypass the 100 MB guard or double memory usage.
  */
-export declare function downloadVideoToFile(url: string, destPath: string, maxBytes: number, timeoutMs: number, signal?: AbortSignal): Promise<number>;
+export declare function downloadVideoToFile(url: string, destPath: string, maxBytes: number, timeoutMs: number, signal?: AbortSignal, userAgent?: string): Promise<number>;
 /**
  * Register the `bilibili_frames` tool directly on the plugin's own fiber so
  * host-domain mounts reach agent scopes; execution checks `ctx.get('attachments')`

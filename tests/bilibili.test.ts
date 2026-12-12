@@ -5,15 +5,15 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ToolDefinition, ToolRegistry } from '@deepseek-ai/dsh-tools'
-import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
+import { NativeToolRegistry, ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { BilibiliOfficialProvider, browserHeaders, BILIBILI_BROWSER_HEADERS, buildApiUrl, decodeXmlEntities, mapCommentsData, mapPlayUrlData, mapSearchData, mapVideoData, mapVideoshotData, parseSubtitleCues, previewPicOf, selectSubtitleTrack, subtitleTracks } from '../src/provider.ts'
+import { BilibiliOfficialProvider, browserHeaders, BILIBILI_BROWSER_HEADERS, buildApiUrl, decodeXmlEntities, mapCommentsData, mapPlayUrlData, mapSearchData, mapVideoData, mapVideoshotData, parseDanmakuSegment, parseSubtitleCues, previewPicOf, selectSubtitleTrack, subtitleTracks } from '../src/provider.ts'
 import { avToBv, extractBvid, resolveBvidInput } from '../src/links.ts'
 import { wbiSign } from '../src/wbi.ts'
 import { BilibiliError } from '../src/types.ts'
-import { boundTranscript, formatPlayUrlOutput, formatSearchOutput, formatSubtitleOutput, formatVideoOutput, parsePlayUrlArgs, parseSearchArgs, parseSubtitleArgs, parseVideoArgs, subtitleOutput } from '../src/tools.ts'
-import { BILIBILI_FRAMES_MAX_DOWNLOAD_BYTES, DEFAULT_FFMPEG_ENV, applyBilibiliFramesTool, downloadVideoToFile, imageMediaTypeOf, parseFramesArgs, resolveFfmpegCommand } from '../src/frames.ts'
+import { boundTranscript, formatPlayUrlOutput, formatSearchOutput, formatSubtitleOutput, formatVideoOutput, parsePlayUrlArgs, parseSearchArgs, parseSubtitleArgs, parseVideoArgs, presentSubtitleCall, presentVideoCall, subtitleOutput } from '../src/tools.ts'
+import { BILIBILI_FRAMES_MAX_DOWNLOAD_BYTES, DEFAULT_FFMPEG_ENV, applyBilibiliFramesTool, downloadVideoToFile, imageMediaTypeOf, parseFramesArgs, resolveFfmpegCommand, runCommand } from '../src/frames.ts'
 import { commentsValue, danmakuValue, parseCommentsArgs, parseDanmakuArgs } from '../src/social.ts'
 import * as plugin from '../src/index.ts'
 
@@ -185,9 +185,9 @@ describe('provider request handling', () => {
       { bvid: 'BV1GJ411x7h7', aid: 1, title: 't', author: 'a', mid: 1, play: 1, pubdate: 1600000000, pic: 'https://i0.hdslb.com/bfs/x.jpg' },
     ] } }
     const spy = vi.spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(jsonResponse({ code: 0, message: '', data: {} })) // homepage bootstrap
-      .mockResolvedValueOnce(jsonResponse({ code: -412, message: 'request was banned', data: {} }))
-      .mockResolvedValueOnce(jsonResponse(okBody))
+      .mockImplementationOnce(async () => jsonResponse({ code: 0, message: '', data: {} })) // homepage bootstrap
+      .mockImplementationOnce(async () => jsonResponse({ code: -412, message: 'request was banned', data: {} }))
+      .mockImplementationOnce(async () => jsonResponse(okBody))
     const result = await new BilibiliOfficialProvider().search({ keyword: 'q', page: 1, pageSize: 10 })
     expect(result.items).toHaveLength(1)
     const secondUrl = String(spy.mock.calls[1]?.[0])
@@ -199,8 +199,8 @@ describe('provider request handling', () => {
 
   it('does not degrade when the caller explicitly selected an order', async () => {
     const spy = vi.spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(jsonResponse({ code: 0, message: '', data: {} }))
-      .mockResolvedValueOnce(jsonResponse({ code: -412, message: 'request was banned', data: {} }))
+      .mockImplementationOnce(async () => jsonResponse({ code: 0, message: '', data: {} }))
+      .mockImplementationOnce(async () => jsonResponse({ code: -412, message: 'request was banned', data: {} }))
     await expect(new BilibiliOfficialProvider().search({ keyword: 'q', page: 1, pageSize: 10, order: 'totalrank' }))
       .rejects.toMatchObject({ code: 'BILIBILI_RISK_CONTROL' })
     expect(spy).toHaveBeenCalledTimes(2)
@@ -290,7 +290,19 @@ describe('plugin composition', () => {
       signal: new AbortController().signal,
       calls: [{ type: 'tool-call', id: 'c2' as never, name: 'bilibili_frames', arguments: JSON.stringify({ bvid: 'BV1GJ411x7h7' }) }],
     })
-    expect(batch.results[0]?.result.isError).toBe(true)
+    const res = batch.results[0]?.result
+    expect(res?.isError).toBe(true)
+    if (res?.isError) {
+      expect(res.error.info).toEqual({ name: 'BilibiliError', code: 'BILIBILI_FRAMES_UNAVAILABLE' })
+      expect(res.content[0]).toMatchObject({
+        type: 'text',
+        text: expect.stringContaining('no attachment service is mounted in this scope'),
+      })
+      expect(res.content[0]).toMatchObject({
+        type: 'text',
+        text: expect.stringContaining('[BILIBILI_FRAMES_UNAVAILABLE]'),
+      })
+    }
   })
 
   it('throws structured BilibiliError(BILIBILI_BAD_REQUEST) from every tool arg parser', () => {
@@ -323,7 +335,7 @@ describe('plugin composition', () => {
     const before = await ctx.systemPrompt.assemble({ session })
     const section = before.sections.find(s => s.name === 'tool:bilibili')
     expect(section).toBeDefined()
-    expect(section?.order).toBe(111)
+    expect(section?.order).toBe(2150)
     expect(section?.interpolate).toBe(false)
     expect(section?.text).toContain('bilibili_search')
 
@@ -343,7 +355,18 @@ describe('plugin composition', () => {
   it('executes host-independent tools through a remote execution host registry without HOST_UNSUPPORTED', async () => {
     const ctx = await createTestContext()
     ctx.tools.setHosts(createRemoteHostRegistry('ssh:remote-box'))
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse({ code: 0, message: '', data: { numResults: 1, result: [{ bvid: 'BV1GJ411x7h7', title: 't', author: 'up' }] } }))
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = String(input)
+      if (u.includes('www.bilibili.com')) return new Response('', { status: 200, headers: { 'set-cookie': 'buvid3=r; Path=/' } })
+      if (u.includes('/x/web-interface/search/type')) return jsonResponse({ code: 0, message: '', data: { numResults: 1, result: [{ bvid: 'BV1GJ411x7h7', title: 't', author: 'up' }] } })
+      if (u.includes('/x/web-interface/view')) return jsonResponse({ code: 0, message: '', data: { aid: 7, cid: 11, title: 'v', duration: 30, pages: [{ cid: 11, page: 1, part: 'P1', duration: 30 }], owner: { name: 'up' }, stat: {} } })
+      if (u.includes('/x/player/playurl')) return jsonResponse({ code: 0, message: '', data: { quality: 64, durl: [{ url: 'https://upos.example/v.mp4', size: 1024 }] } })
+      if (u.includes('/x/v2/dm/web/seg.so')) return new Response(new Uint8Array(), { status: 200 })
+      if (u.includes('/x/v1/dm/list.so')) return new Response('<i><d p="1,1,25,16777215,0,0,a,1">hi</d></i>', { status: 200 })
+      if (u.includes('/x/web-interface/nav')) return jsonResponse({ code: 0, message: '', data: { wbi_img: { img_url: 'https://i0.hdslb.com/bfs/wbi/' + 'a'.repeat(32) + '.png', sub_url: 'https://i0.hdslb.com/bfs/wbi/' + 'b'.repeat(32) + '.png' } } })
+      if (u.includes('/x/v2/reply/wbi/main')) return jsonResponse({ code: 0, message: '', data: { cursor: { all_count: 0, is_end: true }, replies: [] } })
+      throw new Error('unexpected url: ' + u)
+    })
     await (ctx.plugin(plugin, {})).await()
     ctx.tools.register(defineTool({
       name: 'local_only_probe',
@@ -356,13 +379,19 @@ describe('plugin composition', () => {
     const batch = await ctx.tools.execute({
       signal: new AbortController().signal,
       calls: [
-        { type: 'tool-call', id: 'c-remote-ok' as never, name: 'bilibili_search', arguments: JSON.stringify({ keyword: 'q' }) },
+        { type: 'tool-call', id: 'c-remote-search' as never, name: 'bilibili_search', arguments: JSON.stringify({ keyword: 'q' }) },
+        { type: 'tool-call', id: 'c-remote-video' as never, name: 'bilibili_video', arguments: JSON.stringify({ bvid: 'BV1GJ411x7h7' }) },
+        { type: 'tool-call', id: 'c-remote-playurl' as never, name: 'bilibili_playurl', arguments: JSON.stringify({ bvid: 'BV1GJ411x7h7' }) },
+        { type: 'tool-call', id: 'c-remote-dm' as never, name: 'bilibili_danmaku', arguments: JSON.stringify({ bvid: 'BV1GJ411x7h7' }) },
+        { type: 'tool-call', id: 'c-remote-comments' as never, name: 'bilibili_comments', arguments: JSON.stringify({ bvid: 'BV1GJ411x7h7' }) },
         { type: 'tool-call', id: 'c-remote-deny' as never, name: 'local_only_probe', arguments: '{}' },
       ],
     })
-    expect(batch.results[0]?.result.isError).toBe(false)
-    expect(batch.results[1]?.result.isError).toBe(true)
-    expect(batch.results[1]?.result.isError && batch.results[1].result.error.info?.code).toBe('HOST_UNSUPPORTED')
+    for (let i = 0; i < 5; i++) {
+      expect(batch.results[i]?.result.isError).toBe(false)
+    }
+    expect(batch.results[5]?.result.isError).toBe(true)
+    expect(batch.results[5]?.result.isError && batch.results[5].result.error.info?.code).toBe('HOST_UNSUPPORTED')
   })
 })
 
@@ -707,7 +736,7 @@ describe('v0.4.3 audit regressions', () => {
       } while (v > 0)
       return out
     }
-    const encodeSeg = (progressMs: number, text: string): Uint8Array => {
+    const encodeSeg = (progressMs: number, text: string): Uint8Array<ArrayBuffer> => {
       const textBytes = Array.from(new TextEncoder().encode(text))
       const elem = [0x10, ...encodeVarint(progressMs), 0x18, 1, 0x3a, ...encodeVarint(textBytes.length), ...textBytes]
       return new Uint8Array([0x0a, ...encodeVarint(elem.length), ...elem])
@@ -745,7 +774,9 @@ describe('v0.4.3 audit regressions', () => {
     expect(peakActive).toBeLessThanOrEqual(5)
     expect(first.cappedAtSec).toBe(10800)
     expect(first.incomplete).toBeUndefined()
-    const renderedCapped = danmakuValue(first.entries, { bvid: 'BV1GJ411x7h7', offset: 0, limit: 50 }, first.title, { cappedAtSec: first.cappedAtSec })
+    const renderedCapped = danmakuValue(first.entries, { bvid: 'BV1GJ411x7h7', offset: 0, limit: 50 }, first.title, {
+      ...(first.cappedAtSec === undefined ? {} : { cappedAtSec: first.cappedAtSec }),
+    })
     expect(renderedCapped.text).toContain('video exceeds 180m; fetched first 30 segments (up to 180:00)')
 
     // Within 5-minute TTL, pagination reuses per-cid cache without re-fetching seg.so
@@ -778,7 +809,9 @@ describe('v0.4.3 audit regressions', () => {
     expect(partialSegCalls).toBe(2)
     expect(partial.incomplete).toBe(true)
     expect(partial.entries).toHaveLength(1)
-    const renderedPartial = danmakuValue(partial.entries, { bvid: 'BV1GJ411x7h7', offset: 0, limit: 50 }, partial.title, { incomplete: partial.incomplete })
+    const renderedPartial = danmakuValue(partial.entries, { bvid: 'BV1GJ411x7h7', offset: 0, limit: 50 }, partial.title, {
+      ...(partial.incomplete === undefined ? {} : { incomplete: partial.incomplete }),
+    })
     expect(renderedPartial.text).toContain('one or more danmaku segments failed to load; results may be partial')
   })
 
@@ -1069,16 +1102,42 @@ describe('v0.4.3 audit regressions', () => {
     expect(framesSrc).not.toMatch(/^import\s+\{[^}]+\}\s+from\s+'@deepseek-ai\/dsh-attachment'/m)
     expect(framesSrc).not.toMatch(/^import\s+\{[^}]+\}\s+from\s+'@deepseek-ai\/dsh-llm'/m)
 
-    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version: string; files: string[] }
+    const pkgBytes = readFileSync(join(root, 'package.json'))
+    expect(pkgBytes[0] === 0xef && pkgBytes[1] === 0xbb && pkgBytes[2] === 0xbf).toBe(false)
+    const pkg = JSON.parse(pkgBytes.toString('utf8')) as {
+      version: string
+      files: string[]
+      engines?: { dsh?: string; node?: string }
+    }
+    const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8')) as {
+      version?: string
+      packages?: Record<string, { version?: string }>
+    }
     const changelog = readFileSync(join(root, 'CHANGELOG.md'), 'utf8')
     const skill = readFileSync(join(root, 'skills', 'plugin-tool-bilibili', 'SKILL.md'), 'utf8')
     const readmeEn = readFileSync(join(root, 'README.md'), 'utf8')
     const readmeZh = readFileSync(join(root, 'docs', 'README.zh.md'), 'utf8')
+    const releaseDoc = readFileSync(join(root, 'RELEASE.md'), 'utf8')
     const ciYml = readFileSync(join(root, '.github', 'workflows', 'ci.yml'), 'utf8')
     const releaseYml = readFileSync(join(root, '.github', 'workflows', 'release.yml'), 'utf8')
     const firstSection = /^##\s+([^\s]+)/m.exec(changelog)?.[1]
     expect(firstSection).toBe(pkg.version)
+    expect(lock.version).toBe(pkg.version)
+    expect(lock.packages?.['']?.version).toBe(pkg.version)
+    expect(pkg.engines?.dsh).toContain('<0.4.0-0')
+    expect(pkg.engines?.node).toBeDefined()
     expect(skill).toContain(pkg.version)
+    expect(skill).toContain('BILIBILI_TLS_UNTRUSTED')
+    expect(readmeEn).toContain(pkg.version)
+    expect(readmeZh).toContain(pkg.version)
+    expect(readmeEn).toContain('BILIBILI_TLS_UNTRUSTED')
+    expect(readmeZh).toContain('BILIBILI_TLS_UNTRUSTED')
+    expect(readmeEn).not.toContain('](RELEASE.md)')
+    expect(readmeEn).not.toContain('](LICENSE)')
+    expect(readmeEn).not.toContain('frames preview path')
+    expect(readmeZh).not.toContain('与预览帧路径')
+    expect(releaseDoc).not.toContain('C:\\Users\\')
+    expect(releaseDoc).not.toMatch(/^\s*git add \.\s*$/m)
     expect(pkg.files).toContain('README.md')
     expect(pkg.files).not.toContain('README.zh.md')
     expect(readmeEn).not.toContain('plugin-web-bilibili')
@@ -1092,5 +1151,463 @@ describe('v0.4.3 audit regressions', () => {
     expect(readmeZh).toContain('-352')
     expect(ciYml).toContain('node-version: 24')
     expect(releaseYml).toContain('node-version: 24')
+  })
+})
+
+describe('v0.4.7 audit regressions', () => {
+  it('surfaces HarnessError info and [CODE] prefix across tools through ctx.tools.execute while preserving cancellation (C-02)', async () => {
+    const ctx = await createTestContext()
+    await (ctx.plugin(plugin, {})).await()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse({ code: -404, message: '啥都木有', data: null }))
+    const batch = await ctx.tools.execute({
+      signal: new AbortController().signal,
+      calls: [
+        { type: 'tool-call', id: 'c-bad-search' as never, name: 'bilibili_search', arguments: JSON.stringify({ keyword: '   ' }) },
+        { type: 'tool-call', id: 'c-404-video' as never, name: 'bilibili_video', arguments: JSON.stringify({ bvid: 'BV1GJ411x7h7' }) },
+        { type: 'tool-call', id: 'c-bad-root' as never, name: 'bilibili_comments', arguments: JSON.stringify({ bvid: 'BV1GJ411x7h7', root: 'not-a-number' }) },
+      ],
+    })
+    const expectations = ['BILIBILI_BAD_REQUEST', 'BILIBILI_NOT_FOUND', 'BILIBILI_BAD_REQUEST'] as const
+    for (let i = 0; i < expectations.length; i++) {
+      const res = batch.results[i]?.result
+      expect(res?.isError).toBe(true)
+      if (res?.isError) {
+        expect(res.error.info).toEqual({ name: 'BilibiliError', code: expectations[i] })
+        expect(res.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('[' + expectations[i] + ']') })
+      }
+    }
+
+    vi.restoreAllMocks()
+    const controller = new AbortController()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      controller.abort(new DOMException('cancelled by user', 'AbortError'))
+      throw init?.signal?.reason ?? new DOMException('cancelled by user', 'AbortError')
+    })
+    const abortBatch = await ctx.tools.execute({
+      signal: controller.signal,
+      calls: [{ type: 'tool-call', id: 'c-abort' as never, name: 'bilibili_video', arguments: JSON.stringify({ bvid: 'BV1GJ411x7h7' }) }],
+    })
+    const abortRes = abortBatch.results[0]?.result
+    expect(abortRes?.isError).toBe(true)
+    if (abortRes?.isError) {
+      expect(abortRes.error.info?.name).not.toBe('BilibiliError')
+    }
+  })
+
+  it('runs bilibili_frames auto preview end to end and defers context with createUserMessage under PTC exec.parent (B-01, B-07)', async () => {
+    const ctx = await createTestContext()
+    ctx.provide('llm' as never)
+    ctx.set('llm' as never, {
+      resolveModelInfo: async () => ({ inputModalities: ['text', 'image'] }),
+    } as never)
+    const saved: Array<{ mediaType: string; name?: string }> = []
+    ctx.provide('attachments' as never)
+    ctx.set('attachments' as never, {
+      imageLimits: { maxImagesPerMessage: 4, mediaTypes: ['image/jpeg', 'image/png'] },
+      saveImage: async (input: { data: Uint8Array; mediaType: string; name?: string }) => {
+        saved.push({ mediaType: input.mediaType, ...(input.name === undefined ? {} : { name: input.name }) })
+        return {
+          attachmentId: 'att-' + String(saved.length),
+          mediaType: input.mediaType,
+          bytes: input.data.byteLength,
+          width: 1600,
+          height: 900,
+          ...(input.name === undefined ? {} : { name: input.name }),
+        }
+      },
+    } as never)
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = String(input)
+      if (u.includes('www.bilibili.com')) return new Response('', { status: 200, headers: { 'set-cookie': 'buvid3=ptc; Path=/' } })
+      if (u.includes('/x/web-interface/view')) {
+        return jsonResponse({
+          code: 0,
+          message: '',
+          data: {
+            aid: 1,
+            cid: 99,
+            title: 'Sprite Demo',
+            duration: 120,
+            pic: 'https://i0.hdslb.com/bfs/archive/cover.jpg',
+            pages: [{ cid: 99, page: 1, part: 'P1', duration: 120 }],
+          },
+        })
+      }
+      if (u.includes('/x/player/videoshot')) {
+        return jsonResponse({
+          code: 0,
+          message: '',
+          data: { img_x_len: 10, img_y_len: 10, image: ['//i0.hdslb.com/bfs/videoshot/99.jpg'], index: [0, 10, 20] },
+        })
+      }
+      if (u.includes('videoshot/99.jpg')) {
+        return new Response(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]), { status: 200 })
+      }
+      throw new Error('unexpected url: ' + u)
+    })
+
+    await (ctx.plugin(plugin, {})).await()
+    const agent = {
+      options: { provider: 'mock', model: 'vision-1' },
+      session: { requestHeader: () => ({ config: { provider: 'mock', model: 'vision-1' } }) },
+    } as never
+
+    // 1. Direct execution returns preview sprite image blocks.
+    const directBatch = await ctx.tools.execute({
+      signal: new AbortController().signal,
+      calls: [{ type: 'tool-call', id: 'c-frames-direct' as never, name: 'bilibili_frames', arguments: JSON.stringify({ bvid: 'BV1GJ411x7h7' }) }],
+      agent,
+    })
+    const directRes = directBatch.results[0]?.result
+    expect(directRes?.isError).toBe(false)
+    if (directRes && !directRes.isError) {
+      expect(directRes.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('<source>preview</source>') })
+      expect(directRes.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('<grid>10x10</grid>') })
+      expect(directRes.content[1]).toMatchObject({ type: 'image' })
+      expect(directRes.additionalContexts).toBeUndefined()
+    }
+
+    // 2. PTC nested execution (exec.parent present) triggers dynamic import('@deepseek-ai/dsh-llm') + deferContext.
+    const pipeline = new ToolExecutionPipeline(ctx, {
+      get: (name) => ctx.tools.get(name),
+    })
+    const prepared = await pipeline.prepare({
+      callId: 'c-frames-ptc' as never,
+      name: 'bilibili_frames',
+      arguments: { bvid: 'BV1GJ411x7h7' },
+      signal: new AbortController().signal,
+      agent,
+      parent: { token: Symbol('ptc-parent') as never, host: undefined },
+    })
+    expect(prepared.kind).toBe('dispatch')
+    if (prepared.kind === 'dispatch') {
+      const dispatched = await pipeline.dispatch(prepared.exec)
+      const finalResult = await pipeline.complete(prepared.exec, dispatched)
+      expect(finalResult.isError).toBe(false)
+      expect(finalResult.additionalContexts).toHaveLength(1)
+      expect(finalResult.additionalContexts?.[0]?.source).toEqual({ kind: 'bilibili-frames' })
+      expect(finalResult.additionalContexts?.[0]?.content[1]).toMatchObject({ type: 'image' })
+    }
+  })
+
+  it('preserves AbortSignal cancellation in runCommand and wraps spawn failures into BILIBILI_FRAMES_UNAVAILABLE (B-01)', async () => {
+    const ac = new AbortController()
+    const promise = runCommand(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], ac.signal)
+    setTimeout(() => ac.abort(new DOMException('stop child', 'AbortError')), 40)
+    const caught = await promise.catch((e: unknown) => e)
+    expect(caught).not.toBeInstanceOf(BilibiliError)
+    expect((caught as Error).name).toBe('AbortError')
+
+    const missingErr = await runCommand('__dsh_nonexistent_ffmpeg_bin_xyz__', ['-version']).catch((e: unknown) => e)
+    expect(missingErr).toBeInstanceOf(BilibiliError)
+    expect((missingErr as BilibiliError).code).toBe('BILIBILI_FRAMES_UNAVAILABLE')
+  })
+
+  it('hardens downloadVideoToFile against redirects, network/TLS errors, stream read drops, empty coverUrl, endSec <= 0, and maxImagesPerMessage = 0 (B-01)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-bili-dl-harden-'))
+    try {
+      const target = join(dir, 'v.mp4')
+
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 302, headers: { location: 'https://other.example/v.mp4' } }))
+      await expect(downloadVideoToFile('https://upos.example/v.mp4', target, 1024, 5000)).rejects.toMatchObject({ code: 'BILIBILI_REDIRECT_REFUSED' })
+
+      vi.restoreAllMocks()
+      vi.spyOn(globalThis, 'fetch').mockRejectedValue(Object.assign(new TypeError('fetch failed'), {
+        cause: Object.assign(new Error('unable to verify leaf'), { code: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' }),
+      }))
+      await expect(downloadVideoToFile('https://upos.example/v.mp4', target, 1024, 5000)).rejects.toMatchObject({ code: 'BILIBILI_TLS_UNTRUSTED' })
+
+      vi.restoreAllMocks()
+      const uaSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+        const broken = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            controller.error(Object.assign(new Error('socket dropped'), { code: 'ECONNRESET' }))
+          },
+        })
+        return new Response(broken, { status: 200 })
+      })
+      await expect(downloadVideoToFile('https://upos.example/v.mp4', target, 1024, 5000, undefined, 'CustomUA/1.0')).rejects.toMatchObject({
+        code: 'BILIBILI_REQUEST_FAILED',
+        message: expect.stringContaining('[ECONNRESET]'),
+      })
+      expect((uaSpy.mock.calls[0]?.[1]?.headers as Record<string, string>)['user-agent']).toBe('CustomUA/1.0')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+
+    expect(() => parseFramesArgs({ bvid: 'BV1GJ411x7h7', endSec: 0 })).toThrow(BilibiliError)
+    expect(() => parseFramesArgs({ bvid: 'BV1GJ411x7h7', endSec: -5 })).toThrow(BilibiliError)
+
+    const ctx = await createTestContext()
+    ctx.provide('llm' as never)
+    ctx.set('llm' as never, { resolveModelInfo: async () => ({ inputModalities: ['text', 'image'] }) } as never)
+    ctx.provide('attachments' as never)
+    ctx.set('attachments' as never, {
+      imageLimits: { maxImagesPerMessage: 4, mediaTypes: ['image/jpeg'] },
+      saveImage: async () => { throw new Error('should not save') },
+    } as never)
+    const emptyCoverService = {
+      video: async () => ({
+        bvid: 'BV1GJ411x7h7', aid: 1, cid: 100, title: 'No Cover', description: '', author: 'up', authorMid: 1,
+        play: 1, danmaku: 0, comment: 0, favorite: 0, coin: 0, share: 0, like: 0, duration: 60,
+        publishAt: '', coverUrl: '   ', url: '', typeName: '',
+        pages: [{ cid: 100, page: 1, part: 'P1', duration: 60 }],
+      }),
+      playerInfo: async () => ({}),
+    } as unknown as Parameters<typeof applyBilibiliFramesTool>[1]
+    applyBilibiliFramesTool(ctx, emptyCoverService, 30_000)
+    const noCoverBatch = await ctx.tools.execute({
+      signal: new AbortController().signal,
+      calls: [{ type: 'tool-call', id: 'c-nocover' as never, name: 'bilibili_frames', arguments: JSON.stringify({ bvid: 'BV1GJ411x7h7' }) }],
+      agent: { options: { provider: 'mock', model: 'v' }, session: { requestHeader: () => undefined } } as never,
+    })
+    expect(noCoverBatch.results[0]?.result.isError).toBe(true)
+    if (noCoverBatch.results[0]?.result.isError) {
+      expect(noCoverBatch.results[0].result.error.info?.code).toBe('BILIBILI_FRAMES_UNAVAILABLE')
+      expect(noCoverBatch.results[0].result.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('cover image') })
+    }
+
+    const ctxZero = await createTestContext()
+    ctxZero.provide('llm' as never)
+    ctxZero.set('llm' as never, { resolveModelInfo: async () => ({ inputModalities: ['text', 'image'] }) } as never)
+    ctxZero.provide('attachments' as never)
+    ctxZero.set('attachments' as never, {
+      imageLimits: { maxImagesPerMessage: 0, mediaTypes: ['image/jpeg'] },
+      saveImage: async () => { throw new Error('should not save when maxImages=0') },
+    } as never)
+    applyBilibiliFramesTool(ctxZero, emptyCoverService, 30_000)
+    const zeroBatch = await ctxZero.tools.execute({
+      signal: new AbortController().signal,
+      calls: [{ type: 'tool-call', id: 'c-zero' as never, name: 'bilibili_frames', arguments: JSON.stringify({ bvid: 'BV1GJ411x7h7' }) }],
+      agent: { options: { provider: 'mock', model: 'v' }, session: { requestHeader: () => undefined } } as never,
+    })
+    expect(zeroBatch.results[0]?.result.isError).toBe(true)
+    if (zeroBatch.results[0]?.result.isError) {
+      expect(zeroBatch.results[0].result.error.info?.code).toBe('BILIBILI_FRAMES_UNAVAILABLE')
+    }
+  })
+
+  it('classifies HTTP 412 HTML as BILIBILI_RISK_CONTROL, non-2xx HTML as BILIBILI_REQUEST_FAILED, TLS interception as BILIBILI_TLS_UNTRUSTED, and trims cookies (B-02)', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('<html><body>412 Precondition Failed</body></html>', { status: 412 }))
+    await expect(new BilibiliOfficialProvider().video({ bvid: 'BV1GJ411x7h7' })).rejects.toMatchObject({
+      code: 'BILIBILI_RISK_CONTROL',
+      bilibiliCode: -412,
+    })
+
+    vi.restoreAllMocks()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('<html><body>502 Bad Gateway</body></html>', { status: 502 }))
+    await expect(new BilibiliOfficialProvider().video({ bvid: 'BV1GJ411x7h7' })).rejects.toMatchObject({
+      code: 'BILIBILI_REQUEST_FAILED',
+      message: expect.stringContaining('502 Bad Gateway'),
+    })
+
+    vi.restoreAllMocks()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('<html>not json</html>', { status: 200 }))
+    await expect(new BilibiliOfficialProvider().video({ bvid: 'BV1GJ411x7h7' })).rejects.toMatchObject({ code: 'BILIBILI_BAD_RESPONSE' })
+
+    vi.restoreAllMocks()
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(Object.assign(new TypeError('fetch failed'), {
+      cause: Object.assign(new Error('self signed cert'), { code: 'SELF_SIGNED_CERT_IN_CHAIN' }),
+    }))
+    await expect(new BilibiliOfficialProvider().video({ bvid: 'BV1GJ411x7h7' })).rejects.toMatchObject({
+      code: 'BILIBILI_TLS_UNTRUSTED',
+      message: expect.stringContaining('NODE_OPTIONS=--use-system-ca'),
+    })
+
+    vi.restoreAllMocks()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => ({
+      status: 200,
+      ok: true,
+      headers: new Headers(),
+      text: () => Promise.reject(Object.assign(new Error('read reset'), { code: 'ECONNRESET' })),
+    }) as unknown as Response)
+    await expect(new BilibiliOfficialProvider().video({ bvid: 'BV1GJ411x7h7' })).rejects.toMatchObject({
+      code: 'BILIBILI_REQUEST_FAILED',
+      message: expect.stringContaining('[ECONNRESET]'),
+    })
+
+    vi.restoreAllMocks()
+    process.env.DSH_BILI_TRIM_TEST = '  trimmed-env-cookie  '
+    try {
+      const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse({ code: 0, message: '', data: {} }))
+      await new BilibiliOfficialProvider({ cookieEnv: '  DSH_BILI_TRIM_TEST  ' }).video({ bvid: 'BV1GJ411x7h7' })
+      expect((spy.mock.calls[0]?.[1]?.headers as Record<string, string>).cookie).toBe('SESSDATA=trimmed-env-cookie')
+    } finally {
+      delete process.env.DSH_BILI_TRIM_TEST
+    }
+  })
+
+  it('clamps default search pageSize when searchMaxPageSize < 10 and caps Config.searchMaxPageSize at 50 (B-03)', async () => {
+    expect(parseSearchArgs({ keyword: 'hi' }, 5)).toEqual({ keyword: 'hi', page: 1, pageSize: 5 })
+    expect(() => parseSearchArgs({ keyword: 'hi', pageSize: 6 }, 5)).toThrow(BilibiliError)
+    expect(() => plugin.Config({ searchMaxPageSize: 51 })).toThrow()
+    expect(plugin.Config({ searchMaxPageSize: 50 }).searchMaxPageSize).toBe(50)
+
+    const ctx = await createTestContext()
+    await (ctx.plugin(plugin, { searchMaxPageSize: 5 })).await()
+    const searchTool = ctx.tools.getAll().find(t => t.name === 'bilibili_search')
+    expect(JSON.stringify(searchTool?.parameters)).toContain('1-5, defaults to 5')
+  })
+
+  it('guards avToBv(NaN), malformed short-link Location, custom userAgent, and TLS errors in resolveBvidInput (B-04)', async () => {
+    expect(() => avToBv(Number.NaN)).toThrow(BilibiliError)
+    expect(() => avToBv(Number.POSITIVE_INFINITY)).toThrow(BilibiliError)
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 302, headers: { location: 'http://[::1' } }))
+    await expect(resolveBvidInput('https://b23.tv/badloc')).rejects.toMatchObject({ code: 'BILIBILI_BAD_RESPONSE' })
+
+    vi.restoreAllMocks()
+    const uaSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, {
+      status: 302,
+      headers: { location: 'https://www.bilibili.com/video/BV1GJ411x7h7' },
+    }))
+    expect(await resolveBvidInput('https://b23.tv/good', undefined, 'MyCustomUA/2.0')).toBe('BV1GJ411x7h7')
+    expect((uaSpy.mock.calls[0]?.[1]?.headers as Record<string, string>)['user-agent']).toBe('MyCustomUA/2.0')
+
+    vi.restoreAllMocks()
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(Object.assign(new TypeError('fetch failed'), {
+      cause: Object.assign(new Error('cert expired'), { code: 'CERT_HAS_EXPIRED' }),
+    }))
+    await expect(resolveBvidInput('https://b23.tv/tls')).rejects.toMatchObject({ code: 'BILIBILI_TLS_UNTRUSTED' })
+  })
+
+  it('decodes &nbsp;, skips truncated inner protobuf fields, validates numeric root, uses UTC stamps, marks presentCall as read, and notes comment truncation (B-05)', () => {
+    expect(decodeXmlEntities('hello&nbsp;world')).toBe('hello world')
+
+    // Element 1 has field 7 (wire 2) claiming length 50 inside a 5-byte elem (truncated) -> skipped;
+    // Element 2 is valid -> kept.
+    const badElem = [0x10, 0x64, 0x3a, 50, 0x41]
+    const goodElem = [0x10, 0xc8, 0x01, 0x18, 1, 0x3a, 2, 0x6f, 0x6b]
+    const seg = new Uint8Array([0x0a, badElem.length, ...badElem, 0x0a, goodElem.length, ...goodElem])
+    const parsed = parseDanmakuSegment(seg)
+    expect(parsed).toHaveLength(1)
+    expect(parsed[0]?.text).toBe('ok')
+
+    expect(() => parseCommentsArgs({ bvid: 'BV1GJ411x7h7', root: 'abc' })).toThrow(BilibiliError)
+    expect(() => parseCommentsArgs({ bvid: 'BV1GJ411x7h7', root: '0' })).toThrow(BilibiliError)
+    expect(parseCommentsArgs({ bvid: 'BV1GJ411x7h7', root: '123456' }).root).toBe('123456')
+
+    const rendered = commentsValue(
+      [
+        { rpid: '1', author: 'a', authorMid: 1, content: 'x'.repeat(45_000), like: 1, replyCount: 0, createdAt: 1_700_000_000, replies: [] },
+        { rpid: '2', author: 'b', authorMid: 2, content: 'next', like: 0, replyCount: 0, createdAt: 1_700_000_000, replies: [] },
+      ],
+      { bvid: 'BV1GJ411x7h7', mode: 'hot', page: 1, includeReplies: false, repliesLimit: 3 },
+      2,
+      false,
+      'CURSOR',
+    )
+    expect(rendered.text).toContain('2023-11-14 22:13 UTC')
+    expect(rendered.text).toContain('Page output truncated at character limit')
+
+    expect(presentVideoCall({ bvid: 'BV1GJ411x7h7' }).kind).toBe('read')
+    expect(presentSubtitleCall({ bvid: 'BV1GJ411x7h7' }).kind).toBe('read')
+  })
+
+  it('only invalidates matching WBI key pair on -352 so concurrent refresh is not clobbered (B-02)', async () => {
+    let navCalls = 0
+    let replyCalls = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = String(input)
+      if (u.includes('www.bilibili.com')) return new Response('', { status: 200, headers: { 'set-cookie': 'buvid3=wbi; Path=/' } })
+      if (u.includes('/x/web-interface/nav')) {
+        navCalls++
+        return jsonResponse({
+          code: 0,
+          message: '',
+          data: {
+            wbi_img: {
+              img_url: 'https://i0.hdslb.com/bfs/wbi/' + String(navCalls).padStart(32, 'a') + '.png',
+              sub_url: 'https://i0.hdslb.com/bfs/wbi/' + String(navCalls).padStart(32, 'b') + '.png',
+            },
+          },
+        })
+      }
+      if (u.includes('/x/v2/reply/wbi/main')) {
+        replyCalls++
+        // First two concurrent calls signed with key #1 both return -352, with the second delayed slightly.
+        if (replyCalls === 1) return jsonResponse({ code: -352, message: 'stale-1', data: null })
+        if (replyCalls === 2) {
+          await new Promise(resolve => setTimeout(resolve, 25))
+          return jsonResponse({ code: -352, message: 'stale-2', data: null })
+        }
+        return jsonResponse({ code: 0, message: '', data: { cursor: { all_count: 0, is_end: true }, replies: [] } })
+      }
+      throw new Error('unexpected url: ' + u)
+    })
+
+    const provider = new BilibiliOfficialProvider()
+    await Promise.all([
+      provider.comments({ oid: 501 }),
+      provider.comments({ oid: 502 }),
+    ])
+    // Only 2 nav calls total: initial key #1, then one refresh to key #2 reused by the delayed second -352 retry.
+    expect(navCalls).toBe(2)
+  })
+
+  it('supports DSH 0.3.0 agent.model.current() and session.requestContext() route resolution in bilibili_frames (B-01)', async () => {
+    const resolvedRoutes: Array<{ provider: string; model: string }> = []
+    const ctx = await createTestContext()
+    ctx.provide('llm' as never)
+    ctx.set('llm' as never, {
+      resolveModelInfo: async (provider: string, model: string) => {
+        resolvedRoutes.push({ provider, model })
+        return { inputModalities: ['text', 'image'] }
+      },
+    } as never)
+    ctx.provide('attachments' as never)
+    ctx.set('attachments' as never, {
+      imageLimits: { maxImagesPerMessage: 4, mediaTypes: ['image/jpeg'] },
+      saveImage: async (input: { data: Uint8Array; mediaType: string; name?: string }) => ({
+        attachmentId: 'att-route',
+        mediaType: input.mediaType,
+        bytes: input.data.byteLength,
+        width: 320,
+        height: 180,
+        ...(input.name === undefined ? {} : { name: input.name }),
+      }),
+    } as never)
+
+    const mockService = {
+      video: async () => ({
+        bvid: 'BV1GJ411x7h7', aid: 1, cid: 1, title: 'Route', description: '', author: 'up', authorMid: 1,
+        play: 1, danmaku: 0, comment: 0, favorite: 0, coin: 0, share: 0, like: 0, duration: 30,
+        publishAt: '', coverUrl: 'https://i0.hdslb.com/bfs/archive/cover.jpg', url: '', typeName: '',
+        pages: [{ cid: 1, page: 1, part: 'P1', duration: 30 }],
+      }),
+      playerInfo: async () => ({}),
+      fetchBytes: async () => new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+    } as unknown as Parameters<typeof applyBilibiliFramesTool>[1]
+
+    applyBilibiliFramesTool(ctx, mockService, 30_000)
+
+    const b1 = await ctx.tools.execute({
+      signal: new AbortController().signal,
+      calls: [{ type: 'tool-call', id: 'c-route-ctx' as never, name: 'bilibili_frames', arguments: JSON.stringify({ bvid: 'BV1GJ411x7h7' }) }],
+      agent: {
+        options: {},
+        session: {
+          requestHeader: () => undefined,
+          requestContext: () => ({ config: { provider: 'p-ctx', model: 'm-ctx' } }),
+        },
+      } as never,
+    })
+    expect(b1.results[0]?.result.isError).toBe(false)
+
+    const b2 = await ctx.tools.execute({
+      signal: new AbortController().signal,
+      calls: [{ type: 'tool-call', id: 'c-route-model' as never, name: 'bilibili_frames', arguments: JSON.stringify({ bvid: 'BV1GJ411x7h7' }) }],
+      agent: {
+        options: {},
+        session: { requestHeader: () => undefined },
+        model: { current: () => ({ provider: 'p-mod', model: 'm-mod' }) },
+      } as never,
+    })
+    expect(b2.results[0]?.result.isError).toBe(false)
+    expect(resolvedRoutes).toEqual([
+      { provider: 'p-ctx', model: 'm-ctx' },
+      { provider: 'p-mod', model: 'm-mod' },
+    ])
   })
 })

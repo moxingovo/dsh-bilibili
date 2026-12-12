@@ -5,6 +5,27 @@ GitHub Release 正文。因此**第一个 `## ` 小节必须正好等于 `packag
 (例如 `## 0.2.3`),并且这一节要自带完整叙述 —— 正文会一直取到下一个 `## ` 为止；
 这段说明本身不能放在两个版本小节之间,否则会被当作正文一起发出去。
 
+## 0.4.7
+
+(2026-12-12) **全面收口 DeepSeek Harness v0.3.0-alpha.1 兼容契约（`engines.dsh`、`HarnessError` 错误贯通、`SECTION_ORDERS` 对齐）、补齐 TLS 中间层诊断并系统加固 `bilibili_frames` / Provider 边界**。
+
+### DSH 契约与兼容门禁
+
+- **声明 `engines.dsh` 与精确 prerelease `peerDependencies`**：在 `package.json` 新增 `engines: { dsh: ">=0.1.0-0 <0.4.0-0", node: ">=22.0.0" }`，明确覆盖 0.1.0–0.3.x 并在 `0.4.0` 破坏性更新时由宿主门禁拦截；修正 `peerDependencies` 覆盖已验证预发布版本线并设明确上界（`dsh-attachment`/`dsh-llm` 维持 `optional: true` 且零静态运行时导入）。
+- **贯通 DSH `HarnessError` 与 `[CODE]` 模型可见错误码**：工具出口新增 `rethrowBilibiliToolError`，通过 `Object.getPrototypeOf(ToolArgsError)` 零新增强依赖对接 DSH `HarnessError`（`ctx.tools.execute()` 稳定产出 `result.error.info = { name: 'BilibiliError', code }`，同时在模型文本前附带 `[CODE]` 前缀），且原样透传 `AbortError`/取消原因不被误包装。
+- **对齐系统提示词 `SECTION_ORDERS` 与工具卡片语义**：`tool:bilibili` 的 `order` 由 `111` 调整至 `2150`（位于 `TOOL_WEB_FETCH (2100)` 与 `TOOL_LSP (2200)` 之间）；`bilibili_video` 与 `bilibili_subtitles` 的 `presentCall.kind` 改为 `'read'`。
+
+### `bilibili_frames` 与传输层加固
+
+- **`bilibili_frames` 执行顺序、路由与取消语义修复**：先同步检查 `ctx.get('attachments')` 再执行 `assertImageCapableRoute`；路由解析依次兼容 `requestHeader()?.config` → `requestContext?.()` → `agent.model?.current?.()` → `agent.options`；`runCommand` 遇外部取消透传 `AbortError`/`signal.reason`（不再误报 `BILIBILI_FRAMES_UNAVAILABLE`）、非取消 `spawn` 失败统一归口 `BILIBILI_FRAMES_UNAVAILABLE`、输出限长 8KB；`hasFfmpeg` 增加 10s 超时且透传取消；`downloadVideoToFile` 包裹 `fetch` 与流读取异常、3xx 报 `BILIBILI_REDIRECT_REFUSED`、释放未读完 reader、透传 `userAgent`；`parseFramesArgs` 拒绝 `endSec <= 0`；空 `coverUrl` 与 `maxImagesPerMessage = 0` 清晰报 `BILIBILI_FRAMES_UNAVAILABLE`。
+- **HTTP 非 2xx HTML 保护与 TLS 中间层诊断**：新增 `BILIBILI_TLS_UNTRUSTED`（识别 8 类代理/杀软证书重签码并给出 `NODE_EXTRA_CA_CERTS` / `NODE_OPTIONS=--use-system-ca` 排错提示），传输失败附带底层 `[code]`；`requestJson` 先读文本，HTTP 412 HTML 映射为 `BILIBILI_RISK_CONTROL`、其它非 2xx HTML 映射为 `BILIBILI_REQUEST_FAILED`、仅 2xx 非 JSON 报 `BILIBILI_BAD_RESPONSE`；全部响应体读取包 `try/catch`、`response.body?.cancel()` 统一吞错防护；`resolveCookie` 统一 `.trim()`；`requestWbiJson` `-352` 仅在 `this.wbiKeyPair === pair` 时失效缓存防并发误清。
+- **短链、解析器、社交工具与搜索上限修复**：`avToBv` 拦截非有限数、`resolveBvidInput` 校验畸形 Location 并支持透传配置 `userAgent`；`Config.searchMaxPageSize` 补 `.max(50)` 且 `searchMaxPageSize < 10` 时默认 `pageSize` 自动收敛；`decodeXmlEntities` 支持 `&nbsp;`、`parseDanmakuSegment` 增加内层越界检查；`parseCommentsArgs` 校验 `root` 为正整数 rpid、`stamp()` 改用 UTC、评论输出下界保护并在截断时显式提醒。
+
+### 工程与测试
+
+- **类型检查覆盖测试代码**：新增 `tsconfig.typecheck.json` 覆盖 `src/` 与 `tests/` 并修复测试中 4 处 TS 类型错误；`@types/node` 升级至 `^24.19.5` 并同步 `package-lock.json`；规范化 `cordis.patch.yml` LF 行尾与 `src/types.ts` / `CHANGELOG.md` 尾换行；清理 `RELEASE.md` 本机路径与过时表述；补齐英文 README 绝对链接并移除“需要 SESSDATA 解锁 frames preview path”旧文案。
+- 离线单测扩充至 59 项（新增 `bilibili_frames` 端到端与 PTC `exec.parent` `deferContext` 测试、`runCommand` 取消测试、TLS/412/并发 WBI 等全量回归与防漂移断言，替换全部剩余 `mockResolvedValueOnce`），`npm run typecheck`、`npm run build`、`npm test`（59/59）全部通过。
+
 ## 0.4.6
 
 (2026-12-12) **适配 DeepSeek Harness v0.3.0-alpha.1（执行主机声明、系统提示词退役文案与可组合工具注册表测试桩）、全链路结构化错误与工程配置收口**。

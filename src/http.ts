@@ -1,8 +1,11 @@
 /**
  * HTTP transport helpers for Bilibili requests: browser-consistent headers,
  * reverse-proxy-safe URL construction (preserving WBI `%20` signing encoding),
- * single transient-socket retry, and caller-isolated Promise coalescing.
+ * single transient-socket retry, TLS interception diagnostics, and
+ * caller-isolated Promise coalescing.
  */
+
+import { BilibiliError } from './types.ts'
 
 /** Default browser-identifying User-Agent header. */
 export const BILIBILI_DEFAULT_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36'
@@ -71,12 +74,69 @@ const RETRYABLE_NETWORK_CODES: ReadonlySet<string> = new Set([
   'UND_ERR_CONNECT_TIMEOUT',
 ])
 
+/** TLS certificate verification codes emitted when a proxy/antivirus re-signs HTTPS. */
+export const TLS_INTERCEPTION_CODES: ReadonlySet<string> = new Set([
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'UNABLE_TO_GET_ISSUER_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'CERT_HAS_EXPIRED',
+  'CERT_NOT_YET_VALID',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+])
+
+/** Slice text to at most maxChars UTF-16 code units without splitting a surrogate pair. */
+export function safeSlice(text: string, maxChars: number): string {
+  if (maxChars <= 0) return ''
+  if (text.length <= maxChars) return text
+  const last = text.charCodeAt(maxChars - 1)
+  if (last >= 0xd800 && last <= 0xdbff) return text.slice(0, maxChars - 1)
+  return text.slice(0, maxChars)
+}
+
+/** Safely cancel an unread response body without leaking unhandled rejections. */
+export function cancelBody(response: Response): void {
+  void response.body?.cancel().catch(() => undefined)
+}
+
 function networkCauseCode(cause: unknown): string | undefined {
   if (typeof cause !== 'object' || cause === null) return undefined
   const wrapped = cause as Record<string, unknown>
   const inner = typeof wrapped.cause === 'object' && wrapped.cause !== null ? wrapped.cause as Record<string, unknown> : undefined
   const code = inner?.code ?? wrapped.code
   return typeof code === 'string' && code.length > 0 ? code : undefined
+}
+
+function targetHost(target: string | URL): string {
+  if (target instanceof URL) return target.host
+  try {
+    return new URL(target).host
+  } catch {
+    return target
+  }
+}
+
+/**
+ * Convert a transport-layer failure into a structured BilibiliError, surfacing
+ * TLS middlebox interception as `BILIBILI_TLS_UNTRUSTED` and appending the
+ * underlying error code (e.g. `[ECONNREFUSED]`) on general network failures.
+ */
+export function requestFailure(cause: unknown, target: string | URL, label = 'bilibili request failed'): BilibiliError {
+  const code = networkCauseCode(cause)
+  if (code !== undefined && TLS_INTERCEPTION_CODES.has(code)) {
+    return new BilibiliError(
+      label + ': the HTTPS connection to ' + targetHost(target) + ' was intercepted (' + code + '). ' +
+      'A proxy, antivirus scanner, or a local accelerator is re-signing the connection with its own root certificate, ' +
+      'and this runtime trusts only its built-in CA list, not the OS certificate store. ' +
+      'Either start the runtime with NODE_EXTRA_CA_CERTS pointing at the exported PEM or NODE_OPTIONS=--use-system-ca ' +
+      '(never put NODE_OPTIONS or NODE_EXTRA_CA_CERTS in ~/.dsh/.env), or point baseUrl at an endpoint you control.',
+      'BILIBILI_TLS_UNTRUSTED',
+      { cause },
+    )
+  }
+  const detail = code === undefined ? String(cause) : String(cause) + ' [' + code + ']'
+  return new BilibiliError(label + ': ' + detail, 'BILIBILI_REQUEST_FAILED', { cause })
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {

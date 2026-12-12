@@ -5,7 +5,7 @@
  * official Bilibili domains.
  */
 
-import { BILIBILI_DEFAULT_USER_AGENT, browserHeaders } from './provider.ts'
+import { BILIBILI_DEFAULT_USER_AGENT, browserHeaders, cancelBody, requestFailure } from './http.ts'
 import { BilibiliError } from './types.ts'
 
 /** The canonical BV shape. */
@@ -28,6 +28,9 @@ const BV_ALPHABET = 'FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf'
 
 /** Deterministically convert a numeric aid (av number) into its canonical BV1... id. */
 export function avToBv(aid: number | bigint): string {
+  if (typeof aid === 'number' && !Number.isFinite(aid)) {
+    throw new BilibiliError('invalid av number: ' + String(aid), 'BILIBILI_BAD_REQUEST')
+  }
   const big = typeof aid === 'bigint' ? aid : BigInt(Math.trunc(aid))
   if (big <= 0n || big >= BV_MAX_AID) {
     throw new BilibiliError('invalid av number: ' + String(aid), 'BILIBILI_BAD_REQUEST')
@@ -72,7 +75,7 @@ function isAllowedRedirectHost(hostname: string): boolean {
  * Accepted: `BV...`, `av<digits>`, `https://www.bilibili.com/video/BV...|av...`,
  * share text containing any of them, or `b23.tv/<code>` / `bili2233.cn/<code>`.
  */
-export async function resolveBvidInput(input: string, signal?: AbortSignal): Promise<string> {
+export async function resolveBvidInput(input: string, signal?: AbortSignal, userAgent?: string): Promise<string> {
   const trimmed = input.trim()
   const direct = extractBvid(trimmed)
   if (direct !== undefined) return direct
@@ -80,6 +83,7 @@ export async function resolveBvidInput(input: string, signal?: AbortSignal): Pro
   if (short === null || short[1] === undefined || short[2] === undefined) {
     throw new BilibiliError('bvid must be a BV/av id or a b23.tv / bili2233.cn / bilibili.com video link', 'BILIBILI_BAD_REQUEST')
   }
+  const effectiveUa = userAgent !== undefined && userAgent.trim().length > 0 ? userAgent.trim() : BILIBILI_DEFAULT_USER_AGENT
   let url = 'https://' + short[1].toLowerCase() + '/' + short[2]
   for (let hop = 0; hop < 3; hop++) {
     const signals: AbortSignal[] = []
@@ -90,18 +94,23 @@ export async function resolveBvidInput(input: string, signal?: AbortSignal): Pro
       response = await fetch(url, {
         signal: AbortSignal.any(signals),
         redirect: 'manual',
-        headers: browserHeaders(BILIBILI_DEFAULT_USER_AGENT),
+        headers: browserHeaders(effectiveUa),
       })
     } catch (cause: unknown) {
       if (signal?.aborted === true) throw cause
-      throw new BilibiliError('short link could not be resolved: ' + String(cause), 'BILIBILI_REQUEST_FAILED', { cause })
+      throw requestFailure(cause, url, 'short link could not be resolved')
     }
     const location = response.headers.get('location')
-    void response.body?.cancel()
+    cancelBody(response)
     if (location === null) break
     const found = extractBvid(location)
     if (found !== undefined) return found
-    const nextUrl = new URL(location, url)
+    let nextUrl: URL
+    try {
+      nextUrl = new URL(location, url)
+    } catch (cause: unknown) {
+      throw new BilibiliError('short link returned an invalid redirect location: ' + location, 'BILIBILI_BAD_RESPONSE', { cause })
+    }
     if ((nextUrl.protocol !== 'https:' && nextUrl.protocol !== 'http:') || !isAllowedRedirectHost(nextUrl.hostname)) {
       throw new BilibiliError('short link redirected outside bilibili domain (' + nextUrl.hostname + ')', 'BILIBILI_REDIRECT_REFUSED')
     }

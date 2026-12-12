@@ -7,6 +7,13 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type { GenericCallView, ToolResult } from '@deepseek-ai/dsh-tools';
 import type { BilibiliProviderLike, BilibiliSearchOrder, BilibiliSearchResult, BilibiliSubtitlesResult, BilibiliVideoDetail } from './types.ts';
+/**
+ * Re-throw a tool failure so both the DSH 0.3.0+ execution pipeline
+ * (`result.error.info = { name, code }` via HarnessError) and the model-facing
+ * text (`Error: [CODE] ...`) preserve the structured BilibiliError code.
+ * Non-BilibiliError values (such as AbortError / signal.reason) propagate intact.
+ */
+export declare function rethrowBilibiliToolError(error: unknown): never;
 /** Default page size for one bilibili_search call. */
 export declare const BILIBILI_SEARCH_DEFAULT_PAGE_SIZE = 10;
 /** Validated bilibili_search arguments. */
@@ -119,7 +126,7 @@ export declare function presentVideoResult(_args: unknown, _result: ToolResult):
  * @param service - the provider instance the tool executes against.
  * @param timeoutMs - the cooperative tool-call budget (ms).
  */
-export declare function applyBilibiliVideoTool(ctx: Context, service: BilibiliProviderLike, timeoutMs: number): void;
+export declare function applyBilibiliVideoTool(ctx: Context, service: BilibiliProviderLike, timeoutMs: number, userAgent?: string): void;
 /** Default cap on the transcript characters one call returns. */
 export declare const BILIBILI_SUBTITLES_MAX_CHARS = 80000;
 /** The bounded subtitles output value. */
@@ -191,11 +198,11 @@ export declare function presentSubtitleResult(_args: unknown, _result: ToolResul
  * @param maxChars - the transcript character cap.
  * @param timeoutMs - the cooperative tool-call budget (ms).
  */
-export declare function applyBilibiliSubtitleTool(ctx: Context, service: BilibiliProviderLike, maxChars: number, timeoutMs: number): void;
+export declare function applyBilibiliSubtitleTool(ctx: Context, service: BilibiliProviderLike, maxChars: number, timeoutMs: number, userAgent?: string): void;
 /**
  * Register the bilibili_playurl tool: the direct mp4 URL for one video.
  * @param ctx - context whose tools registry receives the registration.
  * @param service - the provider instance the tool executes against.
  * @param timeoutMs - the cooperative tool-call budget (ms).
  */
-export declare function applyBilibiliPlayUrlTool(ctx: Context, service: BilibiliProviderLike, timeoutMs: number): void;
+export declare function applyBilibiliPlayUrlTool(ctx: Context, service: BilibiliProviderLike, timeoutMs: number, userAgent?: string): void;

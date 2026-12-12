@@ -9,7 +9,7 @@
  * — never to subtitle or image CDN hosts.
  */
 import type { BilibiliCommentRepliesResult, BilibiliCommentsResult, BilibiliDanmakuResult, BilibiliPlayUrlResult, BilibiliPlayerInfo, BilibiliSearchRequest, BilibiliSearchResult, BilibiliSubtitlesResult, BilibiliVideoDetail } from './types.ts';
-export { BILIBILI_BROWSER_HEADERS, BILIBILI_DEFAULT_USER_AGENT, CoalescedTask, browserHeaders, buildApiUrl, } from './http.ts';
+export { BILIBILI_BROWSER_HEADERS, BILIBILI_DEFAULT_USER_AGENT, CoalescedTask, TLS_INTERCEPTION_CODES, browserHeaders, buildApiUrl, requestFailure, safeSlice, } from './http.ts';
 export { decodeXmlEntities, mapComment, mapCommentRepliesData, mapCommentReply, mapCommentsData, mapPlayUrlData, mapSearchData, mapVideoData, mapVideoshotData, parseDanmakuSegment, parseDanmakuXml, parseSubtitleCues, previewPicOf, selectSubtitleTrack, subtitleTracks, } from './parsers.ts';
 /** Provider registry id for the official API implementation. */
 export declare const BILIBILI_PROVIDER_ID = "bilibili-official";

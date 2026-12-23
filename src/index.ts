@@ -18,7 +18,7 @@ import { applyBilibiliDanmakuTool, applyBilibiliCommentsTool, BILIBILI_DANMAKU_M
 export { BilibiliOfficialProvider, BILIBILI_BROWSER_HEADERS, BILIBILI_COOKIE_BOOTSTRAP_URL, BILIBILI_DANMAKU_CACHE_TTL_MS, BILIBILI_DANMAKU_CONCURRENCY, BILIBILI_DANMAKU_MAX_SEGMENTS, BILIBILI_DEFAULT_BASE_URL, BILIBILI_DEFAULT_REQUEST_TIMEOUT_MS, BILIBILI_DEFAULT_SUBTITLE_LANGUAGE, BILIBILI_DEFAULT_USER_AGENT, BILIBILI_PROVIDER_ID, BILIBILI_SEARCH_MAX_PAGE_SIZE, BILIBILI_WBI_KEY_TTL_MS, TLS_INTERCEPTION_CODES, browserHeaders, buildApiUrl, mapSearchData, mapVideoData, mapVideoshotData, parseSubtitleCues, previewPicOf, requestFailure, selectSubtitleTrack, subtitleTracks } from './provider.ts'
 export { avToBv, extractBvid, resolveBvidInput } from './links.ts'
 export type { BilibiliOfficialProviderOptions } from './provider.ts'
-export { BilibiliError } from './types.ts'
+export { BILIBILI_ERROR_CODES, BilibiliError } from './types.ts'
 export type {
   BilibiliComment,
   BilibiliCommentRepliesResult,
@@ -26,6 +26,7 @@ export type {
   BilibiliCommentsResult,
   BilibiliDanmakuEntry,
   BilibiliDanmakuResult,
+  BilibiliErrorCode,
   BilibiliProviderLike,
   BilibiliSearchOrder,
   BilibiliSearchRequest,

@@ -5,6 +5,26 @@ GitHub Release 正文。因此**第一个 `## ` 小节必须正好等于 `packag
 (例如 `## 0.2.3`),并且这一节要自带完整叙述 —— 正文会一直取到下一个 `## ` 为止；
 这段说明本身不能放在两个版本小节之间,否则会被当作正文一起发出去。
 
+## 0.4.8
+
+(2026-12-24) **适配 DeepSeek Harness `v0.4.0-alpha.1`、收紧 `BilibiliErrorCode` 强类型错误码联合、补齐运行时自解释提示并大幅精简运行期 `SKILL.md`**。
+
+### DeepSeek Harness `v0.4.0-alpha.1` 兼容升级
+
+- **放宽宿主与 npm 版本门禁**：`package.json` 的 `engines.dsh` 升级为 `">=0.1.0-0 <0.5.0-0"`（覆盖 0.1.0–0.4.x 并在 `0.5.0` 破坏性大版本拦截）；4 个 `@deepseek-ai/dsh-*` `peerDependencies` 上界升至 `<0.5.0-0` 并补齐 `>=0.3.1-0` / `>=0.4.0-0` 分支；`@deepseek-ai/cordis` 与 `@deepseek-ai/schemastery` 分别追加 `>=4.2.2-alpha.0 <5.0.0` 与 `>=3.20.2-alpha.0 <4.0.0` 分支，兼容 `0.4.0-alpha.1` 的 patch 预发布 vendor 包。
+- **升级开发依赖与锁文件**：`devDependencies` 与 `package-lock.json` 升级至 `@deepseek-ai/dsh-{tools,system-prompt,attachment,llm}@0.4.0-alpha.1`、`@deepseek-ai/cordis@~4.2.2-alpha.3` 与 `@deepseek-ai/schemastery@~3.20.2-alpha.3`；经对照 `0.3.0-rc.5` 与 `0.4.0-alpha.1` 上游全部 29 项升级指南与核心 SDK 源码核验，插件运行时代码零破坏性改动。
+
+### 强类型错误码、运行时自解释提示与 Skill 精简
+
+- **强类型错误码联合**：`src/types.ts` 新增并导出 `BILIBILI_ERROR_CODES`（全部 14 个错误码常量）与 `BilibiliErrorCode` 联合类型，`BilibiliError.code` 从宽泛 `string` 收紧为 `BilibiliErrorCode`（并在 `src/index.ts` 重新导出）。
+- **运行时自解释错误与工具描述**：`BILIBILI_LOGIN_REQUIRED` 附带 `cookieFile` / `~/.dsh/.env` 裸 `BILIBILI_SESSDATA` 配置指引；`BILIBILI_SUBTITLES_UNAVAILABLE` 明确提示勿盲目重试并给出替代工具组合；`bilibili_search` 工具描述补充未指定排序遇风控自动降级 `order=pubdate` 重试说明。
+- **精简运行期 `SKILL.md`**：`skills/plugin-tool-bilibili/SKILL.md` 删除与 `defineTool` 重复的工具参数清单、与运行时消息重复的 12 行错误码表及历史测试履历，由 6.9 KB 压缩至 1.1 KB（降幅 84%），仅保留 4 条高价值跨工具编排策略（含长视频先 `auto` 雪碧图定位再 `extract` 抽帧与无字幕回退）。
+
+### 文档与防漂移单测
+
+- **补充 Chat 模式工具白名单说明**：在双语 README 中明确注明自 DSH `0.3.0-rc.3` 起内置聊天模式（Chat mode）仅放行 `web_search` 与 `web_fetch`，第三方插件工具需在标准模式（Standard mode）或 PTC 模式中使用。
+- **加固契约与回归单测**：`tests/bilibili.test.ts` 扩充至 60 项，新增 `BILIBILI_ERROR_CODES` 全量 14 项双语 README 覆盖巡检、`package.json` / `package-lock.json` 门禁一致性校验、精简 Skill 核心策略与体积校验，以及运行时自解释错误提示回归测试；针对 `@deepseek-ai/*@0.4.0-alpha.1` 运行 `npm run build`、`npm run typecheck`、`npm test`（60/60）全部通过。
+
 ## 0.4.7
 
 (2026-12-12) **全面收口 DeepSeek Harness v0.3.0-alpha.1 兼容契约（`engines.dsh`、`HarnessError` 错误贯通、`SECTION_ORDERS` 对齐）、补齐 TLS 中间层诊断并系统加固 `bilibili_frames` / Provider 边界**。

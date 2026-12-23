@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { BilibiliOfficialProvider, browserHeaders, BILIBILI_BROWSER_HEADERS, buildApiUrl, decodeXmlEntities, mapCommentsData, mapPlayUrlData, mapSearchData, mapVideoData, mapVideoshotData, parseDanmakuSegment, parseSubtitleCues, previewPicOf, selectSubtitleTrack, subtitleTracks } from '../src/provider.ts'
 import { avToBv, extractBvid, resolveBvidInput } from '../src/links.ts'
 import { wbiSign } from '../src/wbi.ts'
-import { BilibiliError } from '../src/types.ts'
+import { BILIBILI_ERROR_CODES, BilibiliError } from '../src/types.ts'
 import { boundTranscript, formatPlayUrlOutput, formatSearchOutput, formatSubtitleOutput, formatVideoOutput, parsePlayUrlArgs, parseSearchArgs, parseSubtitleArgs, parseVideoArgs, presentSubtitleCall, presentVideoCall, subtitleOutput } from '../src/tools.ts'
 import { BILIBILI_FRAMES_MAX_DOWNLOAD_BYTES, DEFAULT_FFMPEG_ENV, applyBilibiliFramesTool, downloadVideoToFile, imageMediaTypeOf, parseFramesArgs, resolveFfmpegCommand, runCommand } from '../src/frames.ts'
 import { commentsValue, danmakuValue, parseCommentsArgs, parseDanmakuArgs } from '../src/social.ts'
@@ -1108,10 +1108,11 @@ describe('v0.4.3 audit regressions', () => {
       version: string
       files: string[]
       engines?: { dsh?: string; node?: string }
+      peerDependencies?: Record<string, string>
     }
     const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8')) as {
       version?: string
-      packages?: Record<string, { version?: string }>
+      packages?: Record<string, { version?: string; engines?: { dsh?: string }; peerDependencies?: Record<string, string> }>
     }
     const changelog = readFileSync(join(root, 'CHANGELOG.md'), 'utf8')
     const skill = readFileSync(join(root, 'skills', 'plugin-tool-bilibili', 'SKILL.md'), 'utf8')
@@ -1124,14 +1125,29 @@ describe('v0.4.3 audit regressions', () => {
     expect(firstSection).toBe(pkg.version)
     expect(lock.version).toBe(pkg.version)
     expect(lock.packages?.['']?.version).toBe(pkg.version)
-    expect(pkg.engines?.dsh).toContain('<0.4.0-0')
+    expect(pkg.engines?.dsh).toContain('<0.5.0-0')
+    expect(lock.packages?.['']?.engines?.dsh).toBe(pkg.engines?.dsh)
     expect(pkg.engines?.node).toBeDefined()
-    expect(skill).toContain(pkg.version)
-    expect(skill).toContain('BILIBILI_TLS_UNTRUSTED')
+    for (const dep of ['@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-system-prompt', '@deepseek-ai/dsh-attachment', '@deepseek-ai/dsh-llm']) {
+      expect(pkg.peerDependencies?.[dep]).toContain('<0.5.0-0')
+      expect(pkg.peerDependencies?.[dep]).toContain('>=0.4.0-0')
+      expect(lock.packages?.['']?.peerDependencies?.[dep]).toBe(pkg.peerDependencies?.[dep])
+    }
+    expect(pkg.peerDependencies?.['@deepseek-ai/cordis']).toContain('>=4.2.2-alpha.0')
+    expect(pkg.peerDependencies?.['@deepseek-ai/schemastery']).toContain('>=3.20.2-alpha.0')
+    expect(lock.packages?.['']?.peerDependencies?.['@deepseek-ai/cordis']).toBe(pkg.peerDependencies?.['@deepseek-ai/cordis'])
+    expect(lock.packages?.['']?.peerDependencies?.['@deepseek-ai/schemastery']).toBe(pkg.peerDependencies?.['@deepseek-ai/schemastery'])
+    expect(readmeEn).toContain('Chat mode')
+    expect(readmeZh).toContain('聊天模式')
+    expect(skill).toContain('bilibili_frames(mode="auto")')
+    expect(skill).toContain('BILIBILI_SUBTITLES_UNAVAILABLE')
+    expect(Buffer.byteLength(skill, 'utf8')).toBeLessThan(1500)
     expect(readmeEn).toContain(pkg.version)
     expect(readmeZh).toContain(pkg.version)
-    expect(readmeEn).toContain('BILIBILI_TLS_UNTRUSTED')
-    expect(readmeZh).toContain('BILIBILI_TLS_UNTRUSTED')
+    for (const code of BILIBILI_ERROR_CODES) {
+      expect(readmeEn).toContain(code)
+      expect(readmeZh).toContain(code)
+    }
     expect(readmeEn).not.toContain('](RELEASE.md)')
     expect(readmeEn).not.toContain('](LICENSE)')
     expect(readmeEn).not.toContain('frames preview path')
@@ -1142,11 +1158,6 @@ describe('v0.4.3 audit regressions', () => {
     expect(pkg.files).not.toContain('README.zh.md')
     expect(readmeEn).not.toContain('plugin-web-bilibili')
     expect(readmeZh).not.toContain('plugin-web-bilibili')
-    expect(readmeEn).toContain('BILIBILI_BAD_REQUEST')
-    expect(readmeZh).toContain('BILIBILI_BAD_REQUEST')
-    expect(readmeEn).toContain('BILIBILI_FRAMES_UNAVAILABLE')
-    expect(readmeZh).toContain('BILIBILI_FRAMES_UNAVAILABLE')
-    expect(skill).toContain('BILIBILI_FRAMES_UNAVAILABLE')
     expect(readmeEn).toContain('-352')
     expect(readmeZh).toContain('-352')
     expect(ciYml).toContain('node-version: 24')
@@ -1609,5 +1620,36 @@ describe('v0.4.7 audit regressions', () => {
       { provider: 'p-ctx', model: 'm-ctx' },
       { provider: 'p-mod', model: 'm-mod' },
     ])
+  })
+
+  it('exports strongly-typed BILIBILI_ERROR_CODES and self-explanatory runtime hints for login, subtitles, and search fallback', async () => {
+    expect(plugin.BILIBILI_ERROR_CODES).toEqual(BILIBILI_ERROR_CODES)
+    expect(BILIBILI_ERROR_CODES).toHaveLength(14)
+
+    expect(() => subtitleTracks({ subtitle: { subtitles: [] } })).toThrowError(
+      expect.objectContaining({
+        code: 'BILIBILI_SUBTITLES_UNAVAILABLE',
+        message: expect.stringContaining('do not retry blindly'),
+      }),
+    )
+    expect(() => parseSubtitleCues({ body: [] })).toThrowError(
+      expect.objectContaining({
+        code: 'BILIBILI_SUBTITLES_UNAVAILABLE',
+        message: expect.stringContaining('bilibili_frames'),
+      }),
+    )
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ code: -101, message: '账号未登录' }), { status: 200, headers: { 'content-type': 'application/json' } }),
+    )
+    await expect(new BilibiliOfficialProvider().video({ bvid: 'BV1GJ411x7h7' })).rejects.toMatchObject({
+      code: 'BILIBILI_LOGIN_REQUIRED',
+      message: expect.stringContaining('BILIBILI_SESSDATA'),
+    })
+
+    const ctx = await createTestContext()
+    await (ctx.plugin(plugin, {})).await()
+    const searchTool = ctx.tools.getAll().find(t => t.name === 'bilibili_search')
+    expect(searchTool?.description).toContain('order=pubdate')
   })
 })

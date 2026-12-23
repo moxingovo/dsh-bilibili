@@ -20,7 +20,7 @@ frame images only — it never stores or re-uploads videos.
 
 > Unofficial community plugin — not affiliated with DeepSeek or Bilibili.
 >
-> **Harness compatibility**: **0.4.7** is typechecked (including `tests/`) and tested offline against **DeepSeek Harness 0.3.0-alpha.1**, declaring `engines.dsh: ">=0.1.0-0 <0.4.0-0"` for the 0.1.0–0.3.x range. Earlier releases in this line were live-verified on **0.2.2-rc.5**, **0.2.0-rc.2**, **0.1.7-rc.2**, and **0.1.6-alpha.2** (Typert API Gateway). Version map in [Compatibility](#compatibility).
+> **Harness compatibility**: **0.4.8** is typechecked (including `tests/`) and offline-tested against **DeepSeek Harness 0.4.0-alpha.1** (`@deepseek-ai/cordis@4.2.2-alpha.3`, `@deepseek-ai/schemastery@3.20.2-alpha.3`), declaring `engines.dsh: ">=0.1.0-0 <0.5.0-0"` for the 0.1.0–0.4.x range. Earlier releases in this line were live-verified on **0.2.2-rc.5**, **0.2.0-rc.2**, **0.1.7-rc.2**, and **0.1.6-alpha.2** (Typert API Gateway). Version map in [Compatibility](#compatibility).
 
 ## Install
 
@@ -118,7 +118,7 @@ notes for why.
 
 One consolidated skill ships in `skills/`:
 
-- `plugin-tool-bilibili` — unified guide covering all 7 tools (multi-part selection, timestamped subtitles, frame extraction bounds, danmaku & comment pagination) plus host-side troubleshooting (`BILIBILI_SESSDATA` / `cookieFile`, WBI & risk-control behaviour, and the full error-code table).
+- `plugin-tool-bilibili` — concise cross-tool workflow guide (search → metadata/subtitles, sprite-first `bilibili_frames(mode="auto")` before bounded `extract`, danmaku/comments analysis, and no-subtitle fallback; parameter schemas and error recovery guidance live directly in `defineTool` and runtime error messages).
 
 **DeepSeek Harness does not auto-load skills that live inside a plugin package.** Copy them into your
 user skill root, or point a preset's `skill-filesystem` at the installed package:
@@ -158,7 +158,7 @@ Node 24 or newer (DSH 0.3.0+ requires Node `^24.22.3 || >=26.13.1`):
 
 ```sh
 npm ci
-npm test          # 59 tests, fully offline (mocked HTTP)
+npm test          # 60 tests, fully offline (mocked HTTP)
 npm run typecheck # runs against the published DeepSeek Harness packages (src/ + tests/)
 npm run build
 ```
@@ -168,13 +168,15 @@ The repo pins its dependency tree in `package-lock.json`, and CI runs exactly th
 
 ## Compatibility notes
 
-- **Host compatibility gate (`engines.dsh`) vs npm `peerDependencies`**: DeepSeek Harness `app-boot` checks `engines.dsh` (`>=0.1.0-0 <0.4.0-0`) with `includePrerelease: true` so the 0.1.0–0.3.x line loads cleanly while future `0.4.0` breaking releases are gated. Because npm evaluates `peerDependencies` with `includePrerelease: false`, the package enumerates the verified prerelease version lines up to `<0.4.0-0` to avoid false peer conflicts.
+- **Host compatibility gate (`engines.dsh`) vs npm `peerDependencies`**: DeepSeek Harness `app-boot` checks `engines.dsh` (`>=0.1.0-0 <0.5.0-0`) with `includePrerelease: true` so the 0.1.0–0.4.x line loads cleanly while future `0.5.0` breaking releases are gated. Because npm evaluates `peerDependencies` with `includePrerelease: false`, the package enumerates the verified prerelease version lines up to `<0.5.0-0` (including `@deepseek-ai/cordis@4.2.2-alpha.x` and `@deepseek-ai/schemastery@3.20.2-alpha.x`) to avoid false peer conflicts.
+- **Chat mode tool allowlist (DSH `0.3.0-rc.3+`)**: Starting in DeepSeek Harness `0.3.0-rc.3`, the built-in **Chat mode** restricts available tools to `web_search` and `web_fetch` via an allowlist; third-party plugin tools (`bilibili_*`) are intentionally hidden in Chat mode and remain available in **Standard mode** (and PTC mode).
 - **Historical note (`0.0.1-rc.1/rc.2`)**: Early upstream rc packages referenced an unpublished `@deepseek-ai/dsh-type-meta`; use `npm ci` with `package-lock.json` or `dsh plugin add` inside an existing harness workspace if an older resolver picks those versions.
 
 ## Compatibility
 
 | Plugin | DeepSeek Harness | Notes |
 |---|---|---|
+| 0.4.8 | **0.4.0-alpha.1** (offline verified); `engines.dsh`: `0.1.0–0.4.x` | Raised `engines.dsh` (`>=0.1.0-0 <0.5.0-0`) and prerelease `peerDependencies` (`>=0.3.1-0`, `>=0.4.0-0`, `cordis >=4.2.2-alpha.0`, `schemastery >=3.20.2-alpha.0`); upgraded `devDependencies` & `package-lock.json` to `@deepseek-ai/*@0.4.0-alpha.1` + `cordis@~4.2.2-alpha.3` + `schemastery@~3.20.2-alpha.3`; tightened `BilibiliErrorCode` union (14 codes) with self-explanatory runtime hints, trimmed runtime `SKILL.md` to concise cross-tool strategy, documented DSH `0.3.0-rc.3+` Chat mode allowlist, and expanded drift/regression tests (60 tests). |
 | 0.4.7 | **0.3.0-alpha.1** (offline verified); `engines.dsh`: `0.1.0–0.3.x` | Added `engines.dsh` (`>=0.1.0-0 <0.4.0-0`) & `engines.node`, precise prerelease `peerDependencies`, `HarnessError` + `[CODE]` error propagation, `BILIBILI_TLS_UNTRUSTED` diagnostic, `tsconfig.typecheck.json` covering `tests/`, `order: 2150`, `bilibili_frames` cancellation/check-order/route-fallback hardening, HTTP 412 HTML & body-read hardening, and `@types/node` 24 (59 tests). |
 | 0.4.6 | **0.3.0-alpha.1** (offline verified); earlier 0.1.6–0.2.2 live-verified | Declared `host: 'independent'` on all 7 tools (verified via `setHosts` remote-host test), added `retirement` + `interpolate: false` on system prompt (verified on unload), unified all tool arg parsers (`BVID_PATTERN` + `BILIBILI_BAD_REQUEST`) and `frames.ts` errors (`BILIBILI_FRAMES_UNAVAILABLE`), upgraded `devDependencies`/`peerDependencies` and both `ci.yml`/`release.yml` to `0.3.0-alpha.1` & Node 24 (49 tests). |
 | 0.4.5 | 0.2.0-rc.2, 0.1.7-rc.2, 0.1.6-alpha.2 | Isolated caller `AbortSignal` during coalesced WBI/bootstrap requests, cancelled bootstrap response body, added subtitle CDN `response.ok` guard, split `provider.ts` into `http.ts`/`parsers.ts`/`provider.ts`, switched `cookieFile` reads to async `readFile`, cleaned up comments/formatting & unused `tsdown` (46 tests). |
@@ -189,7 +191,7 @@ The repo pins its dependency tree in `package-lock.json`, and CI runs exactly th
 | 0.2.0–0.2.1 | 0.1.0 – 0.1.6 | `bilibili_playurl` and `bilibili_frames` landed here. |
 | 0.1.x | 0.1.0 line | `bilibili_search` / `bilibili_video` / `bilibili_subtitles` only. |
 
-Typecheck (covering `src/` and `tests/`), build, and all 59 offline tests pass against `@deepseek-ai/*@0.3.0-alpha.1`.
+Typecheck (covering `src/` and `tests/`), build, and all 60 offline tests pass against `@deepseek-ai/*@0.4.0-alpha.1`.
 
 ## License
 

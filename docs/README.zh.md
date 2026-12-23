@@ -23,7 +23,7 @@
 
 > 非官方社区插件，与 DeepSeek、哔哩哔哩官方均无关。
 >
-> **Harness 兼容性**：**0.4.7** 已针对 **DeepSeek Harness 0.3.0-alpha.1** 完成全量类型检查（含 `tests/`）与离线测试，并声明 `engines.dsh: ">=0.1.0-0 <0.4.0-0"` 覆盖 0.1.0–0.3.x 范围；本系列早期版本已在 **0.2.2-rc.5**、**0.2.0-rc.2**、**0.1.7-rc.2** 与 **0.1.6-alpha.2**（Typert API Gateway）上实机验证。版本对照见[兼容性](#兼容性)。
+> **Harness 兼容性**：**0.4.8** 已针对 **DeepSeek Harness 0.4.0-alpha.1**（`@deepseek-ai/cordis@4.2.2-alpha.3`、`@deepseek-ai/schemastery@3.20.2-alpha.3`）完成全量类型检查（含 `tests/`）与离线测试，并声明 `engines.dsh: ">=0.1.0-0 <0.5.0-0"` 覆盖 0.1.0–0.4.x 范围；本系列早期版本已在 **0.2.2-rc.5**、**0.2.0-rc.2**、**0.1.7-rc.2** 与 **0.1.6-alpha.2**（Typert API Gateway）上实机验证。版本对照见[兼容性](#兼容性)。
 
 ## 安装
 
@@ -117,7 +117,7 @@ BILIBILI_SESSDATA=<你的裸 token>
 
 `skills/` 下附带一份合并精简后的技能：
 
-- `plugin-tool-bilibili` —— 统一涵盖 7 个工具的参数用法（多 P、字幕时间戳、抽帧区间、弹幕与评论翻页）与宿主排查（`BILIBILI_SESSDATA` 凭据、WBI/风控行为与完整错误码表）。
+- `plugin-tool-bilibili` —— 极简跨工具策略指引（搜索 → 元数据/字幕、先 `bilibili_frames(mode="auto")` 定位再有界 `extract`、弹幕/评论分析与无字幕回退；参数契约与错误处置已内联在工具 schema 与运行时错误消息中）。
 
 **DeepSeek Harness 不会自动加载插件包内的技能。** 把它们复制到用户技能根目录，或在 preset 的
 `skill-filesystem` 里指向已安装的包：
@@ -151,7 +151,7 @@ cp -r node_modules/dsh-plugin-bilibili/skills/* ~/.dsh/skills/
 
 ```sh
 npm ci
-npm test          # 59 项，完全离线（HTTP 全部 mock）
+npm test          # 60 项，完全离线（HTTP 全部 mock）
 npm run typecheck # 针对已发布的 DeepSeek Harness 包执行（含 src/ 与 tests/）
 npm run build
 ```
@@ -161,13 +161,15 @@ npm run build
 
 ## 兼容性说明
 
-- **宿主版本门禁（`engines.dsh`）与 npm `peerDependencies`**：DeepSeek Harness 的 `app-boot` 优先按 `includePrerelease: true` 检查 `engines.dsh`（`>=0.1.0-0 <0.4.0-0`），确保 0.1.0–0.3.x 正常加载并在未来 `0.4.0` 破坏性更新时拦截。npm 解析 `peerDependencies` 默认 `includePrerelease: false`，因此本包在 `peerDependencies` 中显式覆盖各已验证预发布版本线并设置 `<0.4.0-0` 上界。
+- **宿主版本门禁（`engines.dsh`）与 npm `peerDependencies`**：DeepSeek Harness 的 `app-boot` 优先按 `includePrerelease: true` 检查 `engines.dsh`（`>=0.1.0-0 <0.5.0-0`），确保 0.1.0–0.4.x 正常加载并在未来 `0.5.0` 破坏性更新时拦截。npm 解析 `peerDependencies` 默认 `includePrerelease: false`，因此本包在 `peerDependencies` 中显式覆盖各已验证预发布版本线至 `<0.5.0-0`（含 `@deepseek-ai/cordis@4.2.2-alpha.x` 与 `@deepseek-ai/schemastery@3.20.2-alpha.x`）。
+- **聊天模式工具白名单（DSH `0.3.0-rc.3+`）**：自 DeepSeek Harness `0.3.0-rc.3` 起，内置「聊天模式（Chat mode）」通过工具白名单仅启用 `web_search` 与 `web_fetch`，第三方插件工具（`bilibili_*`）在该模式下不会暴露，请在「标准模式（Standard mode）」或 PTC 模式中使用。
 - **历史备注（`0.0.1-rc.1/rc.2`）**：上游极早期 rc 包曾引用未发布的 `@deepseek-ai/dsh-type-meta`；若旧解析器命中这些版本，请使用 `npm ci` 或在已有 harness 工作区内执行 `dsh plugin add`。
 
 ## 兼容性
 
 | 插件版本 | DeepSeek Harness | 说明 |
 |---|---|---|
+| 0.4.8 | **0.4.0-alpha.1**（离线验证）；`engines.dsh`: `0.1.0–0.4.x` | 放宽 `engines.dsh`（`>=0.1.0-0 <0.5.0-0`）与 prerelease `peerDependencies`（覆盖 `0.3.1-0`/`0.4.0-0`、`cordis@4.2.2-alpha.x` 与 `schemastery@3.20.2-alpha.x`）；升级 `devDependencies` 与 `package-lock.json` 至 `@deepseek-ai/*@0.4.0-alpha.1`、`cordis@~4.2.2-alpha.3` 与 `schemastery@~3.20.2-alpha.3`；收紧 `BilibiliErrorCode` 强类型联合（14 项）并补齐运行时自解释错误/风控提示、精简运行期 `SKILL.md` 为跨工具核心策略、补充 DSH `0.3.0-rc.3+` 聊天模式白名单说明并加固防漂移/回归单测（共 60 项单测）。 |
 | 0.4.7 | **0.3.0-alpha.1**（离线验证）；`engines.dsh`: `0.1.0–0.3.x` | 新增 `engines.dsh`（`>=0.1.0-0 <0.4.0-0`）与 `engines.node`、修正 prerelease `peerDependencies`、工具出口贯通 `HarnessError` 与 `[CODE]` 前缀、新增 `BILIBILI_TLS_UNTRUSTED` 诊断、`typecheck` 覆盖 `tests/`、提示词 `order: 2150`、加固 `bilibili_frames` 取消/顺序/路由解析与 HTTP 412 HTML/响应体读异常，升级 `@types/node` 至 24（共 59 项单测）。 |
 | 0.4.6 | **0.3.0-alpha.1**（离线验证）；早期 0.1.6–0.2.2 实机验证 | 全部 7 个工具声明 `host: 'independent'`（补齐 `setHosts` 远端主机测试）、系统提示词补充 `retirement` 与 `interpolate: false`（补齐卸载退役测试）、统一全部工具入口（`BVID_PATTERN` + `BILIBILI_BAD_REQUEST`）与 `frames.ts` 结构化错误（`BILIBILI_FRAMES_UNAVAILABLE`）、升级依赖及 `ci.yml`/`release.yml` 至 `0.3.0-alpha.1` 与 Node 24（共 49 项单测）。 |
 | 0.4.5 | 0.2.0-rc.2、0.1.7-rc.2、0.1.6-alpha.2 | 解耦并发 WBI/bootstrap 去重的共享 `AbortSignal`、释放匿名引导响应体、补齐字幕 CDN 状态码校验、将 `provider.ts` 拆分为 `http.ts`/`parsers.ts`/`provider.ts`、`cookieFile` 改用异步 `readFile`、修正注释格式并移除未使用依赖 `tsdown`（共 46 项单测）。 |
@@ -182,7 +184,7 @@ npm run build
 | 0.2.0–0.2.1 | 0.1.0 – 0.1.6 | `bilibili_playurl` 与 `bilibili_frames` 在这一段落地。 |
 | 0.1.x | 0.1.0 线 | 只有 `bilibili_search` / `bilibili_video` / `bilibili_subtitles`。 |
 
-typecheck（覆盖 `src/` 与 `tests/`）、build 与全部 59 项离线测试针对 `@deepseek-ai/*@0.3.0-alpha.1` 通过。
+typecheck（覆盖 `src/` 与 `tests/`）、build 与全部 60 项离线测试针对 `@deepseek-ai/*@0.4.0-alpha.1` 通过。
 
 ## 许可证
 

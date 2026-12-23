@@ -309,17 +309,21 @@ export interface BilibiliProviderLike {
         readonly pageSize?: number;
     }, signal?: AbortSignal): Promise<BilibiliCommentRepliesResult>;
 }
+/** Complete machine-routable error code vocabulary emitted by this plugin. */
+export declare const BILIBILI_ERROR_CODES: readonly ["BILIBILI_API_ERROR", "BILIBILI_BAD_REQUEST", "BILIBILI_BAD_RESPONSE", "BILIBILI_FORBIDDEN", "BILIBILI_FRAMES_UNAVAILABLE", "BILIBILI_LOGIN_REQUIRED", "BILIBILI_NOT_FOUND", "BILIBILI_PLAYURL_UNAVAILABLE", "BILIBILI_REDIRECT_REFUSED", "BILIBILI_REQUEST_FAILED", "BILIBILI_RISK_CONTROL", "BILIBILI_SUBTITLES_UNAVAILABLE", "BILIBILI_TLS_UNTRUSTED", "BILIBILI_WBI_KEYS_UNAVAILABLE"];
+/** Union of all structured error codes emitted by `BilibiliError`. */
+export type BilibiliErrorCode = (typeof BILIBILI_ERROR_CODES)[number];
 /**
- * Typed Bilibili error with a machine-routable, open-string code and
+ * Typed Bilibili error with a machine-routable error code union and
  * chained cause. Codes cover redirect refusal, risk control, missing
  * videos, login-gated data, unavailable subtitles, and malformed responses.
  */
 export declare class BilibiliError extends Error {
     /** Machine-routable error code. */
-    readonly code: string;
+    readonly code: BilibiliErrorCode;
     /** The bilibili business code (code envelope field) when one applied. */
     readonly bilibiliCode?: number;
-    constructor(message: string, code: string, options?: {
+    constructor(message: string, code: BilibiliErrorCode, options?: {
         cause?: unknown;
         bilibiliCode?: number;
     });

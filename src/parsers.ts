@@ -192,7 +192,10 @@ export function subtitleTracks(data: unknown): BilibiliSubtitleTrack[] {
     tracks.push({ language, languageDoc: nonEmptyString(row.lan_doc) ?? '', url })
   }
   if (tracks.length === 0) {
-    throw new BilibiliError('this video exposes no accessible subtitle track (many tracks require a logged-in cookie)', 'BILIBILI_SUBTITLES_UNAVAILABLE')
+    throw new BilibiliError(
+      'this video exposes no accessible subtitle track (many tracks require a logged-in cookie); do not retry blindly; use bilibili_video, bilibili_frames, bilibili_danmaku, or bilibili_comments instead',
+      'BILIBILI_SUBTITLES_UNAVAILABLE',
+    )
   }
   return tracks
 }
@@ -231,7 +234,10 @@ export function parseSubtitleCues(body: unknown): readonly BilibiliSubtitleCue[]
     cues.push({ from, to, content })
   }
   if (cues.length === 0) {
-    throw new BilibiliError('the subtitle track body contains no usable cues', 'BILIBILI_SUBTITLES_UNAVAILABLE')
+    throw new BilibiliError(
+      'the subtitle track body contains no usable cues; do not retry blindly; use bilibili_video, bilibili_frames, bilibili_danmaku, or bilibili_comments instead',
+      'BILIBILI_SUBTITLES_UNAVAILABLE',
+    )
   }
   return cues
 }
@@ -252,7 +258,7 @@ export function businessError(envelope: BilibiliEnvelope): BilibiliError {
     case -412: return new BilibiliError('bilibili risk control rejected the request' + detail, 'BILIBILI_RISK_CONTROL', { bilibiliCode: envelope.code })
     case -403: return new BilibiliError('bilibili denied the request' + detail, 'BILIBILI_FORBIDDEN', { bilibiliCode: envelope.code })
     case -404: return new BilibiliError('bilibili could not find the video' + detail, 'BILIBILI_NOT_FOUND', { bilibiliCode: envelope.code })
-    case -101: return new BilibiliError('bilibili requires a logged-in cookie for this data' + detail, 'BILIBILI_LOGIN_REQUIRED', { bilibiliCode: envelope.code })
+    case -101: return new BilibiliError('bilibili requires a logged-in cookie for this data' + detail + '; set cookieFile or BILIBILI_SESSDATA in ~/.dsh/.env (bare value)', 'BILIBILI_LOGIN_REQUIRED', { bilibiliCode: envelope.code })
     default: return new BilibiliError('bilibili API error ' + String(envelope.code) + detail, 'BILIBILI_API_ERROR', { bilibiliCode: envelope.code })
   }
 }

@@ -59,5 +59,31 @@ export declare function fetchWithRetry(url: string | URL, init: Omit<RequestInit
  */
 export declare class CoalescedTask<T> {
     private inflight;
+    /** Whether an in-flight shared execution is currently active. */
+    get active(): boolean;
     run(factory: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T>;
+}
+/**
+ * Bounded in-memory LRU cache with per-entry TTL.
+ * Accessing an unexpired entry refreshes its recency to the tail of the Map.
+ */
+export declare class TtlLruCache<K, V> {
+    private readonly entries;
+    private readonly maxEntries;
+    private readonly ttlMs;
+    private readonly now;
+    constructor(maxEntries: number, ttlMs: number, now?: () => number);
+    get size(): number;
+    get(key: K): V | undefined;
+    set(key: K, value: V): void;
+    delete(key: K): boolean;
+    clear(): void;
+}
+/**
+ * Per-key Promise coalescing that preserves CoalescedTask's caller-isolated
+ * AbortSignal semantics and cleans up idle key slots automatically.
+ */
+export declare class KeyedCoalescedTasks<K, V> {
+    private readonly tasks;
+    run(key: K, factory: (signal: AbortSignal) => Promise<V>, signal?: AbortSignal): Promise<V>;
 }

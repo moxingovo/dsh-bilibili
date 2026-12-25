@@ -9,8 +9,8 @@
  * - the video cover image as a single-frame fallback.
  *
  * `extract` mode streams a compact 480P mp4 to disk (enforcing a strict 100MB
- * byte ceiling on the fly) and runs ffmpeg to extract evenly spaced PNG frames,
- * optionally bounded to `[startSec, endSec]`.
+ * byte ceiling on the fly and falling back once to 360P on oversize) and runs
+ * ffmpeg to extract evenly spaced PNG frames, optionally bounded to `[startSec, endSec]`.
  *
  * Optional peer packages (`@deepseek-ai/dsh-attachment`, `@deepseek-ai/dsh-llm`)
  * are imported as types only at module load time (and dynamically inside
@@ -113,6 +113,12 @@ export declare function runCommand(command: string, args: readonly string[], sig
  * bypass the 100 MB guard or double memory usage.
  */
 export declare function downloadVideoToFile(url: string, destPath: string, maxBytes: number, timeoutMs: number, signal?: AbortSignal, userAgent?: string): Promise<number>;
+/**
+ * Pick at most `maxSprites` sprite sheet indices for `auto` mode:
+ * - when `[startSec, endSec]` is given and timestamps are available, select sheets intersecting the window;
+ * - when total sheets exceed `maxSprites` with no range filter, sample evenly across start/middle/end so long videos are fully covered.
+ */
+export declare function selectSpriteIndices(spriteCount: number, maxSprites: number, gridPerSheet: number, timestamps?: readonly number[], startSec?: number, endSec?: number): number[];
 /**
  * Register the `bilibili_frames` tool directly on the plugin's own fiber so
  * host-domain mounts reach agent scopes; execution checks `ctx.get('attachments')`

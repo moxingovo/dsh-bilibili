@@ -9,15 +9,15 @@
  */
 import type { Context } from '@deepseek-ai/cordis';
 import z from '@deepseek-ai/schemastery';
-export { BilibiliOfficialProvider, BILIBILI_BROWSER_HEADERS, BILIBILI_COOKIE_BOOTSTRAP_URL, BILIBILI_DANMAKU_CACHE_TTL_MS, BILIBILI_DANMAKU_CONCURRENCY, BILIBILI_DANMAKU_MAX_SEGMENTS, BILIBILI_DEFAULT_BASE_URL, BILIBILI_DEFAULT_REQUEST_TIMEOUT_MS, BILIBILI_DEFAULT_SUBTITLE_LANGUAGE, BILIBILI_DEFAULT_USER_AGENT, BILIBILI_PROVIDER_ID, BILIBILI_SEARCH_MAX_PAGE_SIZE, BILIBILI_WBI_KEY_TTL_MS, TLS_INTERCEPTION_CODES, browserHeaders, buildApiUrl, mapSearchData, mapVideoData, mapVideoshotData, parseSubtitleCues, previewPicOf, requestFailure, selectSubtitleTrack, subtitleTracks } from './provider.ts';
-export { avToBv, extractBvid, resolveBvidInput } from './links.ts';
+export { BilibiliOfficialProvider, BILIBILI_BROWSER_HEADERS, BILIBILI_COOKIE_BOOTSTRAP_URL, BILIBILI_DANMAKU_CACHE_TTL_MS, BILIBILI_DANMAKU_CONCURRENCY, BILIBILI_DANMAKU_MAX_SEGMENTS, BILIBILI_DEFAULT_BASE_URL, BILIBILI_DEFAULT_REQUEST_TIMEOUT_MS, BILIBILI_DEFAULT_SUBTITLE_LANGUAGE, BILIBILI_DEFAULT_USER_AGENT, BILIBILI_PLAYER_CACHE_TTL_MS, BILIBILI_PROVIDER_ID, BILIBILI_SEARCH_CACHE_TTL_MS, BILIBILI_SEARCH_MAX_PAGE_SIZE, BILIBILI_VIDEO_CACHE_TTL_MS, BILIBILI_WBI_KEY_TTL_MS, KeyedCoalescedTasks, TLS_INTERCEPTION_CODES, TtlLruCache, browserHeaders, buildApiUrl, mapSearchData, mapVideoData, mapVideoshotData, parseSubtitleCues, parseViewPoints, previewPicOf, requestFailure, selectSubtitleTrack, subtitleTracks } from './provider.ts';
+export { avToBv, clearShortLinkCache, extractBvid, resolveBvidInput } from './links.ts';
 export type { BilibiliOfficialProviderOptions } from './provider.ts';
 export { BILIBILI_ERROR_CODES, BilibiliError } from './types.ts';
-export type { BilibiliComment, BilibiliCommentRepliesResult, BilibiliCommentReply, BilibiliCommentsResult, BilibiliDanmakuEntry, BilibiliDanmakuResult, BilibiliErrorCode, BilibiliProviderLike, BilibiliSearchOrder, BilibiliSearchRequest, BilibiliSearchResult, BilibiliSubtitleCue, BilibiliSubtitleTrack, BilibiliSubtitlesResult, BilibiliVideoDetail, BilibiliVideoPage, BilibiliVideoSummary, } from './types.ts';
+export type { BilibiliComment, BilibiliCommentRepliesResult, BilibiliCommentReply, BilibiliCommentsResult, BilibiliDanmakuEntry, BilibiliDanmakuResult, BilibiliErrorCode, BilibiliProviderLike, BilibiliSearchOrder, BilibiliSearchRequest, BilibiliSearchResult, BilibiliSubtitleCue, BilibiliSubtitleTrack, BilibiliSubtitlesResult, BilibiliVideoDetail, BilibiliVideoPage, BilibiliVideoSummary, BilibiliViewPoint, } from './types.ts';
 export { BILIBILI_SEARCH_DEFAULT_PAGE_SIZE, BILIBILI_SUBTITLES_MAX_CHARS, BVID_PATTERN, PLAYURL_QUALITIES, applyBilibiliSearchTool, applyBilibiliVideoTool, applyBilibiliSubtitleTool, applyBilibiliPlayUrlTool, boundTranscript, formatPlayUrlOutput, formatSearchOutput, formatSubtitleOutput, formatVideoOutput, parsePlayUrlArgs, parseSearchArgs, parseSubtitleArgs, parseVideoArgs, presentSearchCall, presentSearchResult, presentSubtitleCall, presentSubtitleResult, presentVideoCall, presentVideoResult, rethrowBilibiliToolError, subtitleOutput, } from './tools.ts';
 export type { BilibiliPlayUrlArgs, BilibiliSearchArgs, BilibiliSubtitleOutput } from './tools.ts';
 export { MIXIN_KEY_ENC_TAB, mixinKey, wbiSign } from './wbi.ts';
-export { BILIBILI_FRAMES_DEFAULT_COUNT, BILIBILI_FRAMES_DOWNLOAD_TIMEOUT_MS, BILIBILI_FRAMES_MAX_COUNT, BILIBILI_FRAMES_MAX_DOWNLOAD_BYTES, DEFAULT_FFMPEG_ENV, FRAME_MODES, applyBilibiliFramesTool, downloadVideoToFile, imageMediaTypeOf, parseFramesArgs, resolveFfmpegCommand, runCommand, } from './frames.ts';
+export { BILIBILI_FRAMES_DEFAULT_COUNT, BILIBILI_FRAMES_DOWNLOAD_TIMEOUT_MS, BILIBILI_FRAMES_MAX_COUNT, BILIBILI_FRAMES_MAX_DOWNLOAD_BYTES, DEFAULT_FFMPEG_ENV, FRAME_MODES, applyBilibiliFramesTool, downloadVideoToFile, imageMediaTypeOf, parseFramesArgs, resolveFfmpegCommand, runCommand, selectSpriteIndices, } from './frames.ts';
 export type { BilibiliFrameImage, BilibiliFrameMode, BilibiliFramesArgs, BilibiliFramesOptions, BilibiliFramesValue } from './frames.ts';
 export { BILIBILI_COMMENTS_MAX_CHARS, BILIBILI_DANMAKU_DEFAULT_LIMIT, BILIBILI_DANMAKU_MAX_CHARS, BILIBILI_DANMAKU_MAX_LIMIT, DANMAKU_MODES, applyBilibiliCommentsTool, applyBilibiliDanmakuTool, commentsValue, danmakuValue, parseCommentsArgs, parseDanmakuArgs, } from './social.ts';
 export type { BilibiliCommentsArgs, BilibiliDanmakuArgs, BilibiliDanmakuValue } from './social.ts';
@@ -46,6 +46,8 @@ export interface Config {
     cookieFile?: string;
     /** Environment variable naming the cookie; defaults to BILIBILI_SESSDATA. */
     cookieEnv?: string;
+    /** Optional file path to persist non-sensitive anonymous handshake state (WBI keys + allowlisted anonymous cookies such as buvid3; never stores SESSDATA). */
+    stateFile?: string;
     /** ffmpeg executable for bilibili_frames extract mode (absolute path or PATH name). */
     ffmpegPath?: string;
     /** User-Agent header. */

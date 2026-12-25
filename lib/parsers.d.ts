@@ -3,7 +3,7 @@
  * minimal Protobuf wire parsing for Bilibili API payloads. Zero network or
  * filesystem I/O lives in this module.
  */
-import type { BilibiliComment, BilibiliCommentRepliesResult, BilibiliCommentReply, BilibiliCommentsResult, BilibiliDanmakuEntry, BilibiliPlayUrlResult, BilibiliPlayerInfo, BilibiliSearchResult, BilibiliSubtitleCue, BilibiliSubtitleTrack, BilibiliVideoDetail } from './types.ts';
+import type { BilibiliComment, BilibiliCommentRepliesResult, BilibiliCommentReply, BilibiliCommentsResult, BilibiliDanmakuEntry, BilibiliPlayUrlResult, BilibiliPlayerInfo, BilibiliSearchResult, BilibiliSubtitleCue, BilibiliSubtitleTrack, BilibiliVideoDetail, BilibiliViewPoint } from './types.ts';
 import { BilibiliError } from './types.ts';
 /** The code/message envelope every bilibili API response carries. */
 export interface BilibiliEnvelope {
@@ -38,6 +38,11 @@ export declare function mapPlayUrlData(data: unknown, bvid: string, cid: number)
 export declare function mapVideoshotData(data: unknown): BilibiliPlayerInfo;
 /** Extract the first preview sprite URL from a videoshot or legacy player payload; undefined when absent. */
 export declare function previewPicOf(data: unknown): string | undefined;
+/**
+ * Extract uploader-marked chapters / view points from `/x/player/wbi/v2` data.
+ * Returns an empty array when absent or malformed so subtitle retrieval never fails on it.
+ */
+export declare function parseViewPoints(data: unknown): readonly BilibiliViewPoint[];
 /**
  * Extract the track list from a player endpoint data payload.
  * @param data - the envelope data payload.

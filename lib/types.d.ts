@@ -131,6 +131,19 @@ export interface BilibiliSubtitleCue {
     /** Cue text. */
     readonly content: string;
 }
+/** One uploader-marked chapter / view point from `/x/player/wbi/v2`. */
+export interface BilibiliViewPoint {
+    /** Marker type (typically 2 for chapter segments). */
+    readonly type: number;
+    /** Segment start time in seconds. */
+    readonly from: number;
+    /** Segment end time in seconds. */
+    readonly to: number;
+    /** Chapter title / summary. */
+    readonly content: string;
+    /** Optional thumbnail URL. */
+    readonly imgUrl?: string;
+}
 /** Subtitle retrieval outcome. */
 export interface BilibiliSubtitlesResult {
     /** Video BV id. */
@@ -145,6 +158,8 @@ export interface BilibiliSubtitlesResult {
     readonly cues: readonly BilibiliSubtitleCue[];
     /** Cue texts joined by newlines (the model-facing transcript). */
     readonly transcript: string;
+    /** Uploader-marked chapter view points returned alongside player metadata, when present. */
+    readonly viewPoints?: readonly BilibiliViewPoint[];
 }
 /** One direct-play mp4 URL as the playurl endpoint returns it. */
 export interface BilibiliPlayUrlResult {

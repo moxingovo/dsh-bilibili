@@ -6,7 +6,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis';
 import type { GenericCallView, ToolResult } from '@deepseek-ai/dsh-tools';
-import type { BilibiliProviderLike, BilibiliSearchOrder, BilibiliSearchResult, BilibiliSubtitlesResult, BilibiliVideoDetail } from './types.ts';
+import type { BilibiliProviderLike, BilibiliSearchOrder, BilibiliSearchResult, BilibiliSubtitlesResult, BilibiliVideoDetail, BilibiliViewPoint } from './types.ts';
 /**
  * Re-throw a tool failure so both the DSH 0.3.0+ execution pipeline
  * (`result.error.info = { name, code }` via HarnessError) and the model-facing
@@ -138,10 +138,13 @@ export interface BilibiliSubtitleOutput {
     cueCount: number;
     truncated: boolean;
     nextOffset?: number;
+    timeRange?: string;
+    viewPoints?: BilibiliViewPoint[];
     transcript: string;
 }
 /**
- * Validate the bvid, optional multi-part selector, language preference, and timestamp toggle.
+ * Validate the bvid, optional multi-part selector, language preference,
+ * time-window bounds, and timestamp toggle.
  * @param args - the schema-validated bilibili_subtitles arguments.
  * @returns the accepted inputs.
  */
@@ -152,6 +155,8 @@ export declare function parseSubtitleArgs(args: {
     language?: string;
     includeTimestamps?: boolean;
     offset?: number;
+    startSec?: number;
+    endSec?: number;
 }): {
     bvid: string;
     cid?: number;
@@ -159,6 +164,8 @@ export declare function parseSubtitleArgs(args: {
     language?: string;
     includeTimestamps?: boolean;
     offset?: number;
+    startSec?: number;
+    endSec?: number;
 };
 /**
  * Bound the transcript at the value level without splitting UTF-16 surrogate pairs.
@@ -169,9 +176,10 @@ export declare function boundTranscript(transcript: string, maxChars: number): {
 };
 /**
  * Project one provider result into the bounded output value, supporting
- * character `offset` continuation for multi-hour transcripts.
+ * optional `[startSec, endSec]` time-window filtering and character `offset`
+ * continuation for multi-hour transcripts.
  */
-export declare function subtitleOutput(result: BilibiliSubtitlesResult, maxChars: number, includeTimestamps?: boolean, offset?: number): BilibiliSubtitleOutput;
+export declare function subtitleOutput(result: BilibiliSubtitlesResult, maxChars: number, includeTimestamps?: boolean, offset?: number, startSec?: number, endSec?: number): BilibiliSubtitleOutput;
 /**
  * Format the bounded output as the model-facing text block.
  */

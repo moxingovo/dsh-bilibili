@@ -9,8 +9,10 @@
  * — never to subtitle or image CDN hosts.
  */
 import type { BilibiliCommentRepliesResult, BilibiliCommentsResult, BilibiliDanmakuResult, BilibiliPlayUrlResult, BilibiliPlayerInfo, BilibiliSearchRequest, BilibiliSearchResult, BilibiliSubtitlesResult, BilibiliVideoDetail } from './types.ts';
-export { BILIBILI_BROWSER_HEADERS, BILIBILI_DEFAULT_USER_AGENT, CoalescedTask, TLS_INTERCEPTION_CODES, browserHeaders, buildApiUrl, requestFailure, safeSlice, } from './http.ts';
-export { decodeXmlEntities, mapComment, mapCommentRepliesData, mapCommentReply, mapCommentsData, mapPlayUrlData, mapSearchData, mapVideoData, mapVideoshotData, parseDanmakuSegment, parseDanmakuXml, parseSubtitleCues, previewPicOf, selectSubtitleTrack, subtitleTracks, } from './parsers.ts';
+export { BILIBILI_ERROR_CODES, BilibiliError } from './types.ts';
+export type { BilibiliErrorCode } from './types.ts';
+export { BILIBILI_BROWSER_HEADERS, BILIBILI_DEFAULT_USER_AGENT, CoalescedTask, KeyedCoalescedTasks, TLS_INTERCEPTION_CODES, TtlLruCache, browserHeaders, buildApiUrl, requestFailure, safeSlice, } from './http.ts';
+export { decodeXmlEntities, mapComment, mapCommentRepliesData, mapCommentReply, mapCommentsData, mapPlayUrlData, mapSearchData, mapVideoData, mapVideoshotData, parseDanmakuSegment, parseDanmakuXml, parseSubtitleCues, parseViewPoints, previewPicOf, selectSubtitleTrack, subtitleTracks, } from './parsers.ts';
 /** Provider registry id for the official API implementation. */
 export declare const BILIBILI_PROVIDER_ID = "bilibili-official";
 /** Default API base URL. */
@@ -31,6 +33,12 @@ export declare const BILIBILI_DANMAKU_MAX_SEGMENTS = 30;
 export declare const BILIBILI_DANMAKU_CONCURRENCY = 5;
 /** In-memory TTL for cached per-cid danmaku datasets so offset pagination is instant. */
 export declare const BILIBILI_DANMAKU_CACHE_TTL_MS: number;
+/** In-memory TTL for cached `/x/web-interface/view` video metadata and subtitle cue payloads. */
+export declare const BILIBILI_VIDEO_CACHE_TTL_MS: number;
+/** In-memory TTL for cached `/x/player/wbi/v2` player metadata (subtitle tracks + view points). */
+export declare const BILIBILI_PLAYER_CACHE_TTL_MS: number;
+/** In-memory TTL for cached video search pages. */
+export declare const BILIBILI_SEARCH_CACHE_TTL_MS: number;
 /** Options for one provider instance; the plugin resolves the cookie. */
 export interface BilibiliOfficialProviderOptions {
     /** API base URL; defaults to BILIBILI_DEFAULT_BASE_URL. */
@@ -45,6 +53,16 @@ export interface BilibiliOfficialProviderOptions {
     cookieFile?: string;
     /** Environment variable naming the cookie, read when neither cookie nor cookieFile resolves. */
     cookieEnv?: string;
+    /** Optional async/sync dynamic cookie resolver checked after cookie/cookieFile/cookieEnv. */
+    cookieResolver?: () => Promise<string | undefined> | string | undefined;
+    /**
+     * Optional file path for persisting non-sensitive anonymous handshake state
+     * (WBI keys + anonymous buvid3 jar) across process restarts. Never stores
+     * user credentials (SESSDATA). Disabled by default when omitted.
+     */
+    stateFile?: string;
+    /** Optional override for short-lived response cache TTL (ms); set 0 to disable video/player/search caches. */
+    cacheTtlMs?: number;
     /** User-Agent header; defaults to BILIBILI_DEFAULT_USER_AGENT. */
     userAgent?: string;
     /** Per-request timeout (ms); defaults to BILIBILI_DEFAULT_REQUEST_TIMEOUT_MS. */
@@ -55,23 +73,39 @@ export interface BilibiliOfficialProviderOptions {
     now?: () => number;
 }
 /**
- * The official provider. One instance per plugin; WBI keys are cached
- * per instance and refreshed when the cached pair exceeds its TTL.
+ * The official provider. One instance per plugin; WBI keys, anonymous cookies,
+ * video metadata, player data, subtitle cues, search pages, and danmaku are
+ * cached with bounded LRU TTL and caller-isolated Promise coalescing.
  */
 export declare class BilibiliOfficialProvider {
     readonly id = "bilibili-official";
     private wbiKeyPair;
     private readonly wbiKeyTask;
     private readonly bootstrapTask;
+    private readonly stateLoadTask;
+    private stateLoaded;
+    private bootstrapAttempted;
+    private stateWriteChain;
     private readonly danmakuCache;
+    private readonly danmakuTasks;
+    private readonly videoCache;
+    private readonly videoTasks;
+    private readonly playerDataCache;
+    private readonly playerDataTasks;
+    private readonly subtitleCuesCache;
+    private readonly subtitleCuesTasks;
+    private readonly searchCache;
+    private readonly searchTasks;
     private readonly anonymousCookies;
     private readonly options;
     constructor(options?: BilibiliOfficialProviderOptions);
+    /** Wait for any pending asynchronous handshake state persistence write (useful for clean shutdown/tests). */
+    flushState(): Promise<void>;
     /** Always usable: anonymous access needs no credentials. */
     available(): boolean;
     /** Search videos; drops rows without a bvid (ad slots) and strips markup. */
     search(request: BilibiliSearchRequest, signal?: AbortSignal): Promise<BilibiliSearchResult>;
-    /** Fetch one video full metadata. */
+    /** Fetch one video full metadata (auth-isolated short TTL LRU + in-flight coalescing). */
     video(request: {
         readonly bvid: string;
     }, signal?: AbortSignal): Promise<BilibiliVideoDetail>;
@@ -95,12 +129,12 @@ export declare class BilibiliOfficialProvider {
     }, signal?: AbortSignal): Promise<BilibiliPlayerInfo>;
     /** Fetch raw bytes from an image CDN (sprite/cover); no cookie leaves the API host. */
     fetchBytes(url: string, signal?: AbortSignal): Promise<Uint8Array>;
-    /** WBI-signed player metadata for one video page (used for subtitle tracks). */
+    /** WBI-signed player metadata for one video page (used for subtitle tracks and view points). */
     private playerData;
     /**
      * Fetch one video subtitle transcript: view for the default cid,
-     * WBI-signed player for the track list, then the selected track JSON
-     * from its CDN host.
+     * WBI-signed player for the track list (and chapter view_points), then the
+     * selected track JSON from its CDN host.
      */
     subtitles(request: {
         readonly bvid: string;
@@ -150,7 +184,7 @@ export declare class BilibiliOfficialProvider {
     private requestJson;
     /** Fetch one binary body (danmaku protobuf) from the API host. */
     private fetchBinary;
-    /** Resolve the WBI key pair, reusing a fresh cached pair and coalescing concurrent nav requests. */
+    /** Resolve the WBI key pair, reusing a fresh cached/persisted pair and coalescing concurrent nav requests. */
     private resolveWbiKeys;
     /**
      * Fetch one subtitle track JSON cue file from its CDN host. Deliberately
@@ -162,8 +196,16 @@ export declare class BilibiliOfficialProvider {
      * instance (coalesced across concurrent callers without sharing AbortSignals).
      */
     private ensureAnonymousCookies;
-    /** Merge every Set-Cookie line of one response into the anonymous jar. */
+    /** Merge only allowlisted non-sensitive anonymous Set-Cookie values into the jar (never captures SESSDATA/bili_jct). */
     private captureCookies;
+    /** Normalized API host key used to isolate persisted handshake state across baseUrls. */
+    private stateHostKey;
+    /** Load optional persisted non-sensitive handshake state (WBI keys + anonymous buvid3) once asynchronously. */
+    private ensurePersistedStateLoaded;
+    /** Enqueue an atomic, non-blocking write of non-sensitive handshake state (never persists user SESSDATA). */
+    private schedulePersistState;
+    /** Hash the active user credential for cache-key isolation without storing plaintext secrets. */
+    private authFingerprint;
     /**
      * One Cookie header joining the anonymous jar with the resolved user
      * credential; undefined when both are empty. A credential already carrying
@@ -178,8 +220,9 @@ export declare class BilibiliOfficialProvider {
     /**
      * Resolve the optional user credential. The literal option wins, then a
      * readable cookie file (re-read asynchronously on every request, so a rotated
-     * token applies without a restart), then the environment variable. A bare
-     * SESSDATA token and a full Cookie header are both accepted.
+     * token applies without a restart), then the environment variable, then an
+     * optional dynamic cookieResolver. A bare SESSDATA token and a full Cookie
+     * header are both accepted.
      * @returns the credential text, or undefined for anonymous access.
      */
     private resolveCookie;

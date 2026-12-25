@@ -10,6 +10,8 @@
         # cookieFile: ~/.dsh/bilibili-sessdata.txt
         # 可选：B 站 SESSDATA 登录凭证的环境变量名；留空则匿名
         cookieEnv: BILIBILI_SESSDATA
+        # 可选：持久化非敏感匿名握手状态（WBI 密钥 + buvid3 等白名单匿名 Cookie，绝不存 SESSDATA）的文件路径；默认关闭
+        # stateFile: ~/.dsh/bilibili-state.json
         # 可选：bilibili_frames extract 模式使用的 ffmpeg 可执行路径（缺省读 BILI_FFMPEG，再回落 PATH）
         # ffmpegPath: ffmpeg
         # 可选：自定义浏览器 User-Agent

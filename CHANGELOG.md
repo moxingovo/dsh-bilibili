@@ -5,6 +5,26 @@ GitHub Release 正文。因此**第一个 `## ` 小节必须正好等于 `packag
 (例如 `## 0.2.3`),并且这一节要自带完整叙述 —— 正文会一直取到下一个 `## ` 为止；
 这段说明本身不能放在两个版本小节之间,否则会被当作正文一起发出去。
 
+## 0.5.0
+
+(2026-12-25) **全链路登录态隔离短期缓存与并发去重、零成本透出视频章节 `view_points`、字幕时间段过滤、长视频雪碧图区间/均匀采样与 360P 降级、短链缓存、搜索补印 `mid` 及可选非敏感握手持久化**。
+
+### 缓存、并发去重与防风控减负
+
+- **全链路登录态隔离缓存 + 并发去重**：`BilibiliOfficialProvider` 新增有界 `TtlLruCache` 与 `KeyedCoalescedTasks`（保留单调用方 `AbortSignal` 隔离），覆盖 `video`（`/x/web-interface/view`，5 min）、`playerData`（`/x/player/wbi/v2`，3 min）、字幕 CDN `cues`（5 min）与 `search`（60 s），并按当前凭据哈希隔离缓存键，彻底消除 `playurl`/`subtitles`/`danmaku` 翻页/`comments` 翻页及 `frames(extract)` 内部的重复 `/view` 请求；同步将 `danmakuCache` 升级为真 LRU 驱逐并接入并发去重。
+- **短链展开结果内存缓存**：`resolveBvidInput` 对成功的 `b23.tv`/`bili2233.cn` 展开结果启用 1 小时 LRU 缓存（失败绝不缓存），避免多工具连传短链重复发起 HTTP 跳转探测。
+- **可选非敏感匿名握手持久化（`stateFile`）**：`Config` 新增默认关闭的可选 `stateFile` 配置，跨重启异步原子持久化 WBI 密钥与白名单匿名 Cookie（`buvid3` 等），按 `baseUrl` 隔离、读写失败静默降级，**绝不落盘 `SESSDATA` 等登录态凭据**。
+
+### 视频分析与长视频能力增强
+
+- **零额外请求透出 `view_points` 章节目录与字幕时间过滤**：复用 `/x/player/wbi/v2` 顺带解析 UP 主标注章节 `view_points` 并渲染在字幕头部；`bilibili_subtitles` 新增可选 `startSec`/`endSec` 按时间区间精准筛选字幕，节省长视频上下文。
+- **`bilibili_frames` 长视频升级**：`auto` 模式新增 `selectSpriteIndices`，支持按 `[startSec, endSec]` 挑选对应雪碧图，未传区间且雪碧图超过 4 张时改为均匀采样覆盖首中尾；`extract` 模式在 480P（`qn=32`）触发 100 MB 上限时自动回退尝试 360P（`qn=16`）。
+- **搜索输出补印 UP 主 `mid`**：`formatSearchOutput` 文本渲染补齐 `(mid <authorMid>)`，便于衔接后续 UP 主查询。
+
+### 工程、文档与测试
+
+- 更新 `cordis.patch.yml`、`skills/plugin-tool-bilibili/SKILL.md`（保持 `<1.5 KB`）及双语 README；离线单测扩充至 65 项（覆盖全链路缓存去重与凭据隔离、短链缓存、`view_points` 与字幕时间过滤、长视频雪碧图选图与 `stateFile` 脱敏持久化），`npm run typecheck`、`npm run build`、`npm test` 全部通过。
+
 ## 0.4.8
 
 (2026-12-24) **适配 DeepSeek Harness `v0.4.0-alpha.1`、收紧 `BilibiliErrorCode` 强类型错误码联合、补齐运行时自解释提示并大幅精简运行期 `SKILL.md`**。

@@ -5,8 +5,18 @@
  * official Bilibili domains.
  */
 
-import { BILIBILI_DEFAULT_USER_AGENT, browserHeaders, cancelBody, requestFailure } from './http.ts'
+import { BILIBILI_DEFAULT_USER_AGENT, TtlLruCache, browserHeaders, cancelBody, requestFailure } from './http.ts'
 import { BilibiliError } from './types.ts'
+
+/** In-memory short-link resolution cache TTL (1 hour). */
+const SHORT_LINK_CACHE_TTL_MS = 60 * 60 * 1000
+const SHORT_LINK_CACHE_MAX_ENTRIES = 128
+const shortLinkCache = new TtlLruCache<string, string>(SHORT_LINK_CACHE_MAX_ENTRIES, SHORT_LINK_CACHE_TTL_MS)
+
+/** Clear the in-memory short-link resolution cache (mainly for test isolation). */
+export function clearShortLinkCache(): void {
+  shortLinkCache.clear()
+}
 
 /** The canonical BV shape. */
 const BV_PATTERN = /BV[0-9A-Za-z]{10}/
@@ -84,7 +94,10 @@ export async function resolveBvidInput(input: string, signal?: AbortSignal, user
     throw new BilibiliError('bvid must be a BV/av id or a b23.tv / bili2233.cn / bilibili.com video link', 'BILIBILI_BAD_REQUEST')
   }
   const effectiveUa = userAgent !== undefined && userAgent.trim().length > 0 ? userAgent.trim() : BILIBILI_DEFAULT_USER_AGENT
-  let url = 'https://' + short[1].toLowerCase() + '/' + short[2]
+  const initialUrl = 'https://' + short[1].toLowerCase() + '/' + short[2]
+  const cached = shortLinkCache.get(initialUrl)
+  if (cached !== undefined) return cached
+  let url = initialUrl
   for (let hop = 0; hop < 3; hop++) {
     const signals: AbortSignal[] = []
     if (signal !== undefined) signals.push(signal)
@@ -104,7 +117,10 @@ export async function resolveBvidInput(input: string, signal?: AbortSignal, user
     cancelBody(response)
     if (location === null) break
     const found = extractBvid(location)
-    if (found !== undefined) return found
+    if (found !== undefined) {
+      shortLinkCache.set(initialUrl, found)
+      return found
+    }
     let nextUrl: URL
     try {
       nextUrl = new URL(location, url)

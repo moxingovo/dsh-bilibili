@@ -4,6 +4,8 @@
  * link. Short links are expanded with bounded manual redirects confined to
  * official Bilibili domains.
  */
+/** Clear the in-memory short-link resolution cache (mainly for test isolation). */
+export declare function clearShortLinkCache(): void;
 /** Deterministically convert a numeric aid (av number) into its canonical BV1... id. */
 export declare function avToBv(aid: number | bigint): string;
 /** Extract a BV id from arbitrary share text, or convert an av<id> when present. */

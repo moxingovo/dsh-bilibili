@@ -5,9 +5,9 @@
 A **Bilibili retrieval plugin** for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness).
 After install the agent gains seven tools:
 
-- `bilibili_search` — find videos by keyword: title, uploader, play count, duration, publish date.
+- `bilibili_search` — find videos by keyword: title, uploader (with `mid`), play count, duration, publish date.
 - `bilibili_video` — full metadata for one video: counts, partition, multi-part pages, description.
-- `bilibili_subtitles` — the subtitle transcript of one video, merged into plain text.
+- `bilibili_subtitles` — the subtitle transcript of one video, merged into plain text, surfacing chapter `view_points` when available and supporting `[startSec, endSec]` filtering and `offset` continuation.
 - `bilibili_playurl` — the direct mp4 play URL (and granted quality/size) for downloads or frame extraction.
 - `bilibili_frames` — real video frames (preview sprite grid, cover fallback, or ffmpeg extraction) as image blocks, so image-capable models can watch the actual footage instead of relying on subtitles alone.
 - `bilibili_danmaku` — the full bullet-comment stream of one video page: time-ordered lines with a mode histogram and most-repeated lines, paged by offset and filterable by time range, keyword or mode. It reads the player's 6-minute protobuf segments; the XML endpoint (first ~600 lines only) stays as a fallback.
@@ -20,7 +20,7 @@ frame images only — it never stores or re-uploads videos.
 
 > Unofficial community plugin — not affiliated with DeepSeek or Bilibili.
 >
-> **Harness compatibility**: **0.4.8** is typechecked (including `tests/`) and offline-tested against **DeepSeek Harness 0.4.0-alpha.1** (`@deepseek-ai/cordis@4.2.2-alpha.3`, `@deepseek-ai/schemastery@3.20.2-alpha.3`), declaring `engines.dsh: ">=0.1.0-0 <0.5.0-0"` for the 0.1.0–0.4.x range. Earlier releases in this line were live-verified on **0.2.2-rc.5**, **0.2.0-rc.2**, **0.1.7-rc.2**, and **0.1.6-alpha.2** (Typert API Gateway). Version map in [Compatibility](#compatibility).
+> **Harness compatibility**: **0.5.0** is typechecked (including `tests/`) and offline-tested against **DeepSeek Harness 0.4.0-alpha.1** (`@deepseek-ai/cordis@4.2.2-alpha.3`, `@deepseek-ai/schemastery@3.20.2-alpha.3`), declaring `engines.dsh: ">=0.1.0-0 <0.5.0-0"` for the 0.1.0–0.4.x range. Earlier releases in this line were live-verified on **0.2.2-rc.5**, **0.2.0-rc.2**, **0.1.7-rc.2**, and **0.1.6-alpha.2** (Typert API Gateway). Version map in [Compatibility](#compatibility).
 
 ## Install
 
@@ -60,9 +60,10 @@ with the structured code `BILIBILI_LOGIN_REQUIRED`. A bare token is fine — the
 | Key | Default | Meaning |
 |---|---|---|
 | `baseUrl` | `https://api.bilibili.com` | API host. |
-| `cookie` | — | Literal SESSDATA token (secret; prefer `cookieEnv`). |
+| `cookie` | — | Literal SESSDATA token (secret; prefer `cookieFile` or `cookieEnv`). |
 | `cookieFile` | — | File holding a bare `SESSDATA` token or a full Cookie header; re-read on every request, so a rotated token needs no restart. Wins over `cookieEnv`; an unreadable file falls through. |
 | `cookieEnv` | `BILIBILI_SESSDATA` | Environment variable naming the optional SESSDATA token. |
+| `stateFile` | — | Optional file path to persist non-sensitive anonymous handshake state (WBI keys + allowlisted anonymous cookies such as `buvid3`; never stores `SESSDATA`). Disabled by default. |
 | `ffmpegPath` | — | ffmpeg executable for `bilibili_frames` extract mode (absolute path or PATH name). Defaults to `BILI_FFMPEG`, then `ffmpeg` on PATH. |
 | `userAgent` | Chrome 126 desktop UA | User-Agent header. |
 | `requestTimeoutMs` | `30000` | Per-request timeout in ms. |
@@ -149,8 +150,8 @@ Either way the agent consults the matching skill before calling the tools.
   `*.bilibili.com`).
 - The cookie is sent only to the configured API host (`api.bilibili.com` by default); subtitle and image
   CDN downloads carry no cookie.
-- No persistent video or audio download (`bilibili_frames`' `extract` mode streams a compact 480P mp4
-  under a strict 100 MB ceiling to a temp directory for ffmpeg, then deletes it in `finally`).
+- Optional `stateFile` persistence stores only non-sensitive WBI signing keys and allowlisted anonymous cookies (`buvid3`, etc.), isolated by `baseUrl`; login credentials (`SESSDATA`) are never persisted to disk.
+- No persistent video or audio download (`bilibili_frames`' `extract` mode streams a compact 480P mp4 — falling back once to 360P if 480P exceeds the strict 100 MB ceiling — to a temp directory for ffmpeg, then deletes it in `finally`).
 
 ## Development
 
@@ -158,7 +159,7 @@ Node 24 or newer (DSH 0.3.0+ requires Node `^24.22.3 || >=26.13.1`):
 
 ```sh
 npm ci
-npm test          # 60 tests, fully offline (mocked HTTP)
+npm test          # 65 tests, fully offline (mocked HTTP)
 npm run typecheck # runs against the published DeepSeek Harness packages (src/ + tests/)
 npm run build
 ```
@@ -176,6 +177,7 @@ The repo pins its dependency tree in `package-lock.json`, and CI runs exactly th
 
 | Plugin | DeepSeek Harness | Notes |
 |---|---|---|
+| 0.5.0 | **0.4.0-alpha.1** (offline verified); `engines.dsh`: `0.1.0–0.4.x` | Added auth-isolated bounded LRU caches + per-key Promise coalescing across `video`/`playerData`/subtitle cues/`search`/`danmaku` and short-link cache (`b23.tv`/`bili2233.cn`); surfaced `/x/player/wbi/v2` `view_points` chapters and `[startSec, endSec]` filtering in `bilibili_subtitles`; upgraded `bilibili_frames` with interval/even long-video sprite sampling and 480P→360P 100 MB fallback; added uploader `mid` to `bilibili_search` text output and optional non-sensitive `stateFile` handshake persistence (65 tests). |
 | 0.4.8 | **0.4.0-alpha.1** (offline verified); `engines.dsh`: `0.1.0–0.4.x` | Raised `engines.dsh` (`>=0.1.0-0 <0.5.0-0`) and prerelease `peerDependencies` (`>=0.3.1-0`, `>=0.4.0-0`, `cordis >=4.2.2-alpha.0`, `schemastery >=3.20.2-alpha.0`); upgraded `devDependencies` & `package-lock.json` to `@deepseek-ai/*@0.4.0-alpha.1` + `cordis@~4.2.2-alpha.3` + `schemastery@~3.20.2-alpha.3`; tightened `BilibiliErrorCode` union (14 codes) with self-explanatory runtime hints, trimmed runtime `SKILL.md` to concise cross-tool strategy, documented DSH `0.3.0-rc.3+` Chat mode allowlist, and expanded drift/regression tests (60 tests). |
 | 0.4.7 | **0.3.0-alpha.1** (offline verified); `engines.dsh`: `0.1.0–0.3.x` | Added `engines.dsh` (`>=0.1.0-0 <0.4.0-0`) & `engines.node`, precise prerelease `peerDependencies`, `HarnessError` + `[CODE]` error propagation, `BILIBILI_TLS_UNTRUSTED` diagnostic, `tsconfig.typecheck.json` covering `tests/`, `order: 2150`, `bilibili_frames` cancellation/check-order/route-fallback hardening, HTTP 412 HTML & body-read hardening, and `@types/node` 24 (59 tests). |
 | 0.4.6 | **0.3.0-alpha.1** (offline verified); earlier 0.1.6–0.2.2 live-verified | Declared `host: 'independent'` on all 7 tools (verified via `setHosts` remote-host test), added `retirement` + `interpolate: false` on system prompt (verified on unload), unified all tool arg parsers (`BVID_PATTERN` + `BILIBILI_BAD_REQUEST`) and `frames.ts` errors (`BILIBILI_FRAMES_UNAVAILABLE`), upgraded `devDependencies`/`peerDependencies` and both `ci.yml`/`release.yml` to `0.3.0-alpha.1` & Node 24 (49 tests). |
@@ -191,7 +193,7 @@ The repo pins its dependency tree in `package-lock.json`, and CI runs exactly th
 | 0.2.0–0.2.1 | 0.1.0 – 0.1.6 | `bilibili_playurl` and `bilibili_frames` landed here. |
 | 0.1.x | 0.1.0 line | `bilibili_search` / `bilibili_video` / `bilibili_subtitles` only. |
 
-Typecheck (covering `src/` and `tests/`), build, and all 60 offline tests pass against `@deepseek-ai/*@0.4.0-alpha.1`.
+Typecheck (covering `src/` and `tests/`), build, and all 65 offline tests pass against `@deepseek-ai/*@0.4.0-alpha.1`.
 
 ## License
 

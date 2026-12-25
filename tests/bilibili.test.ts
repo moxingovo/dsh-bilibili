@@ -8,12 +8,12 @@ import type { ToolDefinition, ToolRegistry } from '@deepseek-ai/dsh-tools'
 import { NativeToolRegistry, ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { BilibiliOfficialProvider, browserHeaders, BILIBILI_BROWSER_HEADERS, buildApiUrl, decodeXmlEntities, mapCommentsData, mapPlayUrlData, mapSearchData, mapVideoData, mapVideoshotData, parseDanmakuSegment, parseSubtitleCues, previewPicOf, selectSubtitleTrack, subtitleTracks } from '../src/provider.ts'
-import { avToBv, extractBvid, resolveBvidInput } from '../src/links.ts'
+import { BilibiliOfficialProvider, browserHeaders, BILIBILI_BROWSER_HEADERS, buildApiUrl, decodeXmlEntities, mapCommentsData, mapPlayUrlData, mapSearchData, mapVideoData, mapVideoshotData, parseDanmakuSegment, parseSubtitleCues, parseViewPoints, previewPicOf, selectSubtitleTrack, subtitleTracks } from '../src/provider.ts'
+import { avToBv, clearShortLinkCache, extractBvid, resolveBvidInput } from '../src/links.ts'
 import { wbiSign } from '../src/wbi.ts'
 import { BILIBILI_ERROR_CODES, BilibiliError } from '../src/types.ts'
 import { boundTranscript, formatPlayUrlOutput, formatSearchOutput, formatSubtitleOutput, formatVideoOutput, parsePlayUrlArgs, parseSearchArgs, parseSubtitleArgs, parseVideoArgs, presentSubtitleCall, presentVideoCall, subtitleOutput } from '../src/tools.ts'
-import { BILIBILI_FRAMES_MAX_DOWNLOAD_BYTES, DEFAULT_FFMPEG_ENV, applyBilibiliFramesTool, downloadVideoToFile, imageMediaTypeOf, parseFramesArgs, resolveFfmpegCommand, runCommand } from '../src/frames.ts'
+import { BILIBILI_FRAMES_MAX_DOWNLOAD_BYTES, DEFAULT_FFMPEG_ENV, applyBilibiliFramesTool, downloadVideoToFile, imageMediaTypeOf, parseFramesArgs, resolveFfmpegCommand, runCommand, selectSpriteIndices } from '../src/frames.ts'
 import { commentsValue, danmakuValue, parseCommentsArgs, parseDanmakuArgs } from '../src/social.ts'
 import * as plugin from '../src/index.ts'
 
@@ -805,7 +805,7 @@ describe('v0.4.3 audit regressions', () => {
       }
       throw new Error('unexpected url: ' + u)
     })
-    const partial = await provider.danmaku({ bvid: 'BV1GJ411x7h7' })
+    const partial = await provider.danmaku({ bvid: 'BV1XX411c7mD' })
     expect(partialSegCalls).toBe(2)
     expect(partial.incomplete).toBe(true)
     expect(partial.entries).toHaveLength(1)
@@ -1141,6 +1141,10 @@ describe('v0.4.3 audit regressions', () => {
     expect(readmeZh).toContain('聊天模式')
     expect(skill).toContain('bilibili_frames(mode="auto")')
     expect(skill).toContain('BILIBILI_SUBTITLES_UNAVAILABLE')
+    expect(skill).toContain('view_points')
+    expect(skill).toContain('startSec')
+    expect(readmeEn).toContain('stateFile')
+    expect(readmeZh).toContain('stateFile')
     expect(Buffer.byteLength(skill, 'utf8')).toBeLessThan(1500)
     expect(readmeEn).toContain(pkg.version)
     expect(readmeZh).toContain(pkg.version)
@@ -1651,5 +1655,279 @@ describe('v0.4.7 audit regressions', () => {
     await (ctx.plugin(plugin, {})).await()
     const searchTool = ctx.tools.getAll().find(t => t.name === 'bilibili_search')
     expect(searchTool?.description).toContain('order=pubdate')
+  })
+})
+
+describe('v0.5.0 optimizations and regressions', () => {
+  it('coalesces and caches video, playerData, subtitle cues, and search with auth isolation', async () => {
+    let viewCalls = 0
+    let playerCalls = 0
+    let cueCalls = 0
+    let searchCalls = 0
+    let nowMs = 1_700_000_000_000
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = String(input)
+      if (u.includes('www.bilibili.com')) return new Response('', { status: 200, headers: { 'set-cookie': 'buvid3=cached; Path=/' } })
+      if (u.includes('/x/web-interface/nav')) {
+        return jsonResponse({
+          code: 0,
+          message: '',
+          data: { wbi_img: { img_url: 'https://i0.hdslb.com/bfs/wbi/' + 'a'.repeat(32) + '.png', sub_url: 'https://i0.hdslb.com/bfs/wbi/' + 'b'.repeat(32) + '.png' } },
+        })
+      }
+      if (u.includes('/x/web-interface/view')) {
+        viewCalls++
+        await new Promise(resolve => setTimeout(resolve, 10))
+        return jsonResponse({
+          code: 0,
+          message: '',
+          data: { aid: 100, cid: 200, title: 'Cached Video', duration: 120, owner: { name: 'UP', mid: 42 }, pages: [{ cid: 200, page: 1, part: 'P1', duration: 120 }] },
+        })
+      }
+      if (u.includes('/x/player/wbi/v2')) {
+        playerCalls++
+        return jsonResponse({
+          code: 0,
+          message: '',
+          data: {
+            subtitle: { subtitles: [{ lan: 'zh-CN', lan_doc: '中文', subtitle_url: '//aisubtitle.hdslb.com/sub.json' }] },
+            view_points: [
+              { type: 2, from: 0, to: 45, content: 'Intro' },
+              { type: 2, from: 45, to: 120, content: 'Deep Dive' },
+            ],
+          },
+        })
+      }
+      if (u.includes('aisubtitle.hdslb.com')) {
+        cueCalls++
+        return jsonResponse({ body: [{ from: 5, to: 10, content: 'Line 1' }, { from: 50, to: 60, content: 'Line 2' }] })
+      }
+      if (u.includes('/x/web-interface/search/type')) {
+        searchCalls++
+        return jsonResponse({ code: 0, message: '', data: { numResults: 1, result: [{ bvid: 'BV1GJ411x7h7', aid: 100, title: 'Hit', author: 'UP', mid: 42, play: 10, duration: '02:00', pubdate: 1700000000 }] } })
+      }
+      if (u.includes('/x/v2/reply/wbi/main')) {
+        return jsonResponse({ code: 0, message: '', data: { cursor: { all_count: 0, is_end: true }, replies: [] } })
+      }
+      throw new Error('unexpected url: ' + u)
+    })
+
+    const provider = new BilibiliOfficialProvider({ now: () => nowMs })
+    const [v1, v2, sub1] = await Promise.all([
+      provider.video({ bvid: 'BV1GJ411x7h7' }),
+      provider.video({ bvid: 'BV1GJ411x7h7' }),
+      provider.subtitles({ bvid: 'BV1GJ411x7h7' }),
+    ])
+    expect(v1.title).toBe('Cached Video')
+    expect(v2.cid).toBe(200)
+    expect(sub1.viewPoints).toHaveLength(2)
+    expect(sub1.viewPoints?.[1]?.content).toBe('Deep Dive')
+    await provider.subtitles({ bvid: 'BV1GJ411x7h7' })
+    await provider.comments({ bvid: 'BV1GJ411x7h7' })
+    await provider.comments({ bvid: 'BV1GJ411x7h7', offset: 'p2' })
+    expect(viewCalls).toBe(1)
+    expect(playerCalls).toBe(1)
+    expect(cueCalls).toBe(1)
+
+    await provider.search({ keyword: 'mcp', page: 1, pageSize: 10 })
+    await provider.search({ keyword: 'mcp', page: 1, pageSize: 10 })
+    expect(searchCalls).toBe(1)
+    nowMs += 61_000
+    await provider.search({ keyword: 'mcp', page: 1, pageSize: 10 })
+    expect(searchCalls).toBe(2)
+  })
+
+  it('caches successful short-link resolutions and never caches failures', async () => {
+    clearShortLinkCache()
+    let calls = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      calls++
+      const u = String(input)
+      if (u.includes('/fail')) return new Response(null, { status: 404 })
+      return new Response(null, { status: 302, headers: { location: 'https://www.bilibili.com/video/BV1GJ411x7h7' } })
+    })
+    expect(await resolveBvidInput('https://b23.tv/cacheok')).toBe('BV1GJ411x7h7')
+    expect(await resolveBvidInput('https://b23.tv/cacheok')).toBe('BV1GJ411x7h7')
+    expect(calls).toBe(1)
+    await expect(resolveBvidInput('https://b23.tv/fail')).rejects.toMatchObject({ code: 'BILIBILI_BAD_REQUEST' })
+    await expect(resolveBvidInput('https://b23.tv/fail')).rejects.toMatchObject({ code: 'BILIBILI_BAD_REQUEST' })
+    expect(calls).toBe(3)
+    clearShortLinkCache()
+  })
+
+  it('filters subtitles by [startSec, endSec], renders view_points chapters, and includes authorMid in search text', () => {
+    const viewPoints = parseViewPoints({
+      view_points: [
+        { type: 2, from: 90, to: 150, content: 'Summary' },
+        { type: 2, from: 0, to: 90, content: 'Opening' },
+        { type: 2, from: -1, to: 10, content: 'Invalid' },
+      ],
+    })
+    expect(viewPoints.map(v => v.content)).toEqual(['Opening', 'Summary'])
+
+    expect(() => parseSubtitleArgs({ bvid: 'BV1GJ411x7h7', startSec: 60, endSec: 30 })).toThrow(BilibiliError)
+    const parsed = parseSubtitleArgs({ bvid: 'BV1GJ411x7h7', startSec: 30, endSec: 95, includeTimestamps: true })
+    expect(parsed.startSec).toBe(30)
+    expect(parsed.endSec).toBe(95)
+
+    const out = subtitleOutput({
+      bvid: 'BV1GJ411x7h7',
+      cid: 100,
+      language: 'zh-CN',
+      trackCount: 1,
+      cues: [
+        { from: 5, to: 12, content: 'Early' },
+        { from: 40, to: 55, content: 'Middle' },
+        { from: 120, to: 130, content: 'Late' },
+      ],
+      transcript: 'Early\nMiddle\nLate',
+      viewPoints,
+    }, 10_000, true, 0, 30, 95)
+    expect(out.cueCount).toBe(1)
+    expect(out.timeRange).toBe('00:30..01:35')
+    const rendered = formatSubtitleOutput(out)
+    expect(rendered).toContain('Chapters: [00:00] Opening | [01:30] Summary')
+    expect(rendered).toContain('range 00:30..01:35')
+    expect(rendered).toContain('[00:40] Middle')
+    expect(rendered).not.toContain('Early')
+    expect(rendered).not.toContain('Late')
+
+    const searchText = formatSearchOutput({
+      items: [{
+        bvid: 'BV1GJ411x7h7', aid: 1, title: 'Demo', description: '', author: 'Alice', authorMid: 9527,
+        play: 100, danmaku: 1, favorite: 1, comment: 1, duration: '03:00', publishAt: '2026-01-01T00:00:00Z',
+        coverUrl: '', url: 'https://www.bilibili.com/video/BV1GJ411x7h7',
+      }],
+      page: 1,
+      pageSize: 10,
+      total: 1,
+      hasMore: false,
+    })
+    expect(searchText).toContain('UP: Alice (mid 9527)')
+  })
+
+  it('selects sprites by [startSec, endSec] or evenly across long videos', async () => {
+    const timestamps = Array.from({ length: 40 }, (_, i) => i * 10)
+    expect(selectSpriteIndices(10, 4, 4, timestamps)).toEqual([0, 3, 6, 9])
+    expect(selectSpriteIndices(10, 4, 4, timestamps, 200, 260)).toEqual([5, 6])
+
+    const ctx = await createTestContext()
+    ctx.provide('llm' as never)
+    ctx.set('llm' as never, { resolveModelInfo: async () => ({ inputModalities: ['text', 'image'] }) } as never)
+    ctx.provide('attachments' as never)
+    ctx.set('attachments' as never, {
+      imageLimits: { maxImagesPerMessage: 4, mediaTypes: ['image/jpeg', 'image/png'] },
+      saveImage: async (input: { data: Uint8Array; mediaType: string; name?: string }) => ({
+        attachmentId: 'att-' + (input.name ?? 'x'),
+        mediaType: input.mediaType,
+        bytes: input.data.byteLength,
+        width: 320,
+        height: 180,
+        ...(input.name === undefined ? {} : { name: input.name }),
+      }),
+    } as never)
+
+    const fetchedUrls: string[] = []
+    const mockService = {
+      video: async () => ({
+        bvid: 'BV1GJ411x7h7', aid: 1, cid: 100, title: 'Long Video', description: '', author: 'up', authorMid: 1,
+        play: 1, danmaku: 0, comment: 0, favorite: 0, coin: 0, share: 0, like: 0, duration: 400,
+        publishAt: '', coverUrl: 'https://i0.hdslb.com/cover.jpg', url: '', typeName: '',
+        pages: [{ cid: 100, page: 1, part: 'P1', duration: 400 }],
+      }),
+      playerInfo: async () => ({
+        previewPic: 'https://i0.hdslb.com/s1.jpg',
+        spriteUrls: Array.from({ length: 10 }, (_, i) => 'https://i0.hdslb.com/s' + String(i + 1) + '.jpg'),
+        gridX: 2,
+        gridY: 2,
+        timestamps,
+      }),
+      fetchBytes: async (url: string) => {
+        fetchedUrls.push(url)
+        return new Uint8Array([0xff, 0xd8, 0xff, 0xd9])
+      },
+    } as unknown as Parameters<typeof applyBilibiliFramesTool>[1]
+
+    applyBilibiliFramesTool(ctx, mockService, 30_000)
+    const batch = await ctx.tools.execute({
+      signal: new AbortController().signal,
+      calls: [{ type: 'tool-call', id: 'c-long-auto' as never, name: 'bilibili_frames', arguments: JSON.stringify({ bvid: 'BV1GJ411x7h7', mode: 'auto', startSec: 200, endSec: 260 }) }],
+      agent: { options: { provider: 'mock', model: 'v' }, session: { requestHeader: () => undefined } } as never,
+    })
+    expect(batch.results[0]?.result.isError).toBe(false)
+    expect(fetchedUrls).toEqual(['https://i0.hdslb.com/s6.jpg', 'https://i0.hdslb.com/s7.jpg'])
+  })
+
+  it('persists only non-sensitive handshake state (WBI keys + allowlisted buvid3) to optional stateFile and never stores SESSDATA', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-bili-state-'))
+    const stateFile = join(dir, 'state.json')
+    try {
+      let homeCalls = 0
+      let navCalls = 0
+      const nowMs = 1_700_000_000_000
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const u = String(input)
+        if (u.includes('www.bilibili.com')) {
+          homeCalls++
+          return new Response('', {
+            status: 200,
+            headers: { 'set-cookie': 'buvid3=anon-id-123; Path=/' },
+          })
+        }
+        if (u.includes('/x/web-interface/nav')) {
+          navCalls++
+          return jsonResponse({
+            code: 0,
+            message: '',
+            data: { wbi_img: { img_url: 'https://i0.hdslb.com/bfs/wbi/' + 'c'.repeat(32) + '.png', sub_url: 'https://i0.hdslb.com/bfs/wbi/' + 'd'.repeat(32) + '.png' } },
+          })
+        }
+        if (u.includes('/x/v2/reply/wbi/main')) {
+          return jsonResponse({ code: 0, message: '', data: { cursor: { all_count: 0, is_end: true }, replies: [] } })
+        }
+        throw new Error('unexpected url: ' + u)
+      })
+
+      const p1 = new BilibiliOfficialProvider({ stateFile, cookie: 'SUPER_SECRET_SESSDATA_VALUE', now: () => nowMs })
+      await p1.comments({ oid: 901 })
+      await p1.flushState()
+      expect(homeCalls).toBe(1)
+      expect(navCalls).toBe(1)
+
+      const rawDisk = readFileSync(stateFile, 'utf8')
+      expect(rawDisk).toContain('anon-id-123')
+      expect(rawDisk).not.toContain('SUPER_SECRET_SESSDATA_VALUE')
+      expect(rawDisk).not.toContain('SESSDATA')
+
+      // Concurrent callers on a fresh instance both await disk load (stateLoaded only set in finally)
+      const p2 = new BilibiliOfficialProvider({ stateFile, now: () => nowMs + 60_000 })
+      await Promise.all([p2.comments({ oid: 902 }), p2.comments({ oid: 903 })])
+      expect(homeCalls).toBe(1)
+      expect(navCalls).toBe(1)
+
+      // Anonymous call invokes cookieResolver only once (no TOCTOU double-resolve), and captureCookies ignores SESSDATA Set-Cookie
+      let resolverCalls = 0
+      const p3 = new BilibiliOfficialProvider({
+        cookieResolver: () => {
+          resolverCalls++
+          return undefined
+        },
+      })
+      vi.restoreAllMocks()
+      const seenCookies: Array<string | undefined> = []
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+        seenCookies.push(((init?.headers as Record<string, string>)?.cookie))
+        return new Response(JSON.stringify({ code: 0, message: '', data: { aid: 1, cid: 2, title: 'T', duration: 10, pages: [{ cid: 2, page: 1, part: 'P1', duration: 10 }] } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json', 'set-cookie': 'SESSDATA=leaked_from_server; Path=/' },
+        })
+      })
+      await p3.video({ bvid: 'BV1GJ411x7h7' })
+      await p3.video({ bvid: 'BV1XX411c7mD' })
+      expect(resolverCalls).toBe(2)
+      expect(seenCookies[1] ?? '').not.toContain('leaked_from_server')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

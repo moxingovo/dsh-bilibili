@@ -15,8 +15,8 @@ import { applyBilibiliSearchTool, applyBilibiliVideoTool, applyBilibiliSubtitleT
 import { applyBilibiliFramesTool } from './frames.ts'
 import { applyBilibiliDanmakuTool, applyBilibiliCommentsTool, BILIBILI_DANMAKU_MAX_CHARS, BILIBILI_COMMENTS_MAX_CHARS } from './social.ts'
 
-export { BilibiliOfficialProvider, BILIBILI_BROWSER_HEADERS, BILIBILI_COOKIE_BOOTSTRAP_URL, BILIBILI_DANMAKU_CACHE_TTL_MS, BILIBILI_DANMAKU_CONCURRENCY, BILIBILI_DANMAKU_MAX_SEGMENTS, BILIBILI_DEFAULT_BASE_URL, BILIBILI_DEFAULT_REQUEST_TIMEOUT_MS, BILIBILI_DEFAULT_SUBTITLE_LANGUAGE, BILIBILI_DEFAULT_USER_AGENT, BILIBILI_PROVIDER_ID, BILIBILI_SEARCH_MAX_PAGE_SIZE, BILIBILI_WBI_KEY_TTL_MS, TLS_INTERCEPTION_CODES, browserHeaders, buildApiUrl, mapSearchData, mapVideoData, mapVideoshotData, parseSubtitleCues, previewPicOf, requestFailure, selectSubtitleTrack, subtitleTracks } from './provider.ts'
-export { avToBv, extractBvid, resolveBvidInput } from './links.ts'
+export { BilibiliOfficialProvider, BILIBILI_BROWSER_HEADERS, BILIBILI_COOKIE_BOOTSTRAP_URL, BILIBILI_DANMAKU_CACHE_TTL_MS, BILIBILI_DANMAKU_CONCURRENCY, BILIBILI_DANMAKU_MAX_SEGMENTS, BILIBILI_DEFAULT_BASE_URL, BILIBILI_DEFAULT_REQUEST_TIMEOUT_MS, BILIBILI_DEFAULT_SUBTITLE_LANGUAGE, BILIBILI_DEFAULT_USER_AGENT, BILIBILI_PLAYER_CACHE_TTL_MS, BILIBILI_PROVIDER_ID, BILIBILI_SEARCH_CACHE_TTL_MS, BILIBILI_SEARCH_MAX_PAGE_SIZE, BILIBILI_VIDEO_CACHE_TTL_MS, BILIBILI_WBI_KEY_TTL_MS, KeyedCoalescedTasks, TLS_INTERCEPTION_CODES, TtlLruCache, browserHeaders, buildApiUrl, mapSearchData, mapVideoData, mapVideoshotData, parseSubtitleCues, parseViewPoints, previewPicOf, requestFailure, selectSubtitleTrack, subtitleTracks } from './provider.ts'
+export { avToBv, clearShortLinkCache, extractBvid, resolveBvidInput } from './links.ts'
 export type { BilibiliOfficialProviderOptions } from './provider.ts'
 export { BILIBILI_ERROR_CODES, BilibiliError } from './types.ts'
 export type {
@@ -37,6 +37,7 @@ export type {
   BilibiliVideoDetail,
   BilibiliVideoPage,
   BilibiliVideoSummary,
+  BilibiliViewPoint,
 } from './types.ts'
 export {
   BILIBILI_SEARCH_DEFAULT_PAGE_SIZE,
@@ -80,6 +81,7 @@ export {
   parseFramesArgs,
   resolveFfmpegCommand,
   runCommand,
+  selectSpriteIndices,
 } from './frames.ts'
 export type { BilibiliFrameImage, BilibiliFrameMode, BilibiliFramesArgs, BilibiliFramesOptions, BilibiliFramesValue } from './frames.ts'
 export {
@@ -127,6 +129,8 @@ export interface Config {
   cookieFile?: string
   /** Environment variable naming the cookie; defaults to BILIBILI_SESSDATA. */
   cookieEnv?: string
+  /** Optional file path to persist non-sensitive anonymous handshake state (WBI keys + allowlisted anonymous cookies such as buvid3; never stores SESSDATA). */
+  stateFile?: string
   /** ffmpeg executable for bilibili_frames extract mode (absolute path or PATH name). */
   ffmpegPath?: string
   /** User-Agent header. */
@@ -150,6 +154,7 @@ export const Config: z<Config> = z.object({
   cookie: z.string().role('secret'),
   cookieFile: z.string(),
   cookieEnv: z.string().default(DEFAULT_COOKIE_ENV),
+  stateFile: z.string(),
   ffmpegPath: z.string(),
   userAgent: z.string(),
   requestTimeoutMs: z.number().min(1).default(BILIBILI_DEFAULT_REQUEST_TIMEOUT_MS),
@@ -171,7 +176,7 @@ function configured(value: string | undefined): string | undefined {
 }
 
 /** The model-facing guidance registered with the system prompt. */
-const GUIDANCE = "Use bilibili_search to find videos on bilibili.com by keyword; follow up with bilibili_video for one result's full metadata, bilibili_subtitles for its subtitle transcript, bilibili_danmaku for the full bullet-comment stream, or bilibili_comments for the comment area (both page through the whole dataset; pass the returned cursor/offset to continue). Use bilibili_frames for real video frames as images (image-capable models only; mode=extract runs ffmpeg on the downloaded video for full-resolution frames). Use bilibili_playurl for a direct mp4 download URL. Cite the video URL as a markdown link when you use its content."
+const GUIDANCE = "Use bilibili_search to find videos on bilibili.com by keyword; follow up with bilibili_video for one result's full metadata, bilibili_subtitles for its subtitle transcript (exposing chapters when available and supporting [startSec, endSec] filtering and offset continuation), bilibili_danmaku for the full bullet-comment stream, or bilibili_comments for the comment area (both page through the whole dataset; pass the returned cursor/offset to continue). Use bilibili_frames for real video frames as images (image-capable models only; start with mode=auto for preview sprites and use mode=extract with ffmpeg only when full-resolution frames in a bounded window are needed). Use bilibili_playurl for a direct mp4 download URL. Cite the video URL as a markdown link when you use its content."
 
 /**
  * Register the Bilibili provider and all seven tools. Tool registrations are
@@ -191,12 +196,14 @@ export function apply(ctx: Context, config: Config): void {
   const literalCookie = configured(resolved.cookie)
   const cookieEnvName = configured(resolved.cookieEnv)
   const cookieFile = configured(resolved.cookieFile)
+  const stateFile = configured(resolved.stateFile)
   const userAgent = configured(resolved.userAgent) ?? BILIBILI_DEFAULT_USER_AGENT
   const provider = new BilibiliOfficialProvider({
     baseUrl: baseUrl ?? BILIBILI_DEFAULT_BASE_URL,
     ...literalCookie === undefined ? {} : { cookie: literalCookie },
     ...cookieFile === undefined ? {} : { cookieFile },
     ...cookieEnvName === undefined ? {} : { cookieEnv: cookieEnvName },
+    ...stateFile === undefined ? {} : { stateFile },
     userAgent,
     requestTimeoutMs: resolved.requestTimeoutMs,
     subtitleLanguage: configured(resolved.subtitleLanguage) ?? BILIBILI_DEFAULT_SUBTITLE_LANGUAGE,

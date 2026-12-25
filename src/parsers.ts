@@ -18,6 +18,7 @@ import type {
   BilibiliVideoDetail,
   BilibiliVideoPage,
   BilibiliVideoSummary,
+  BilibiliViewPoint,
 } from './types.ts'
 import { BilibiliError } from './types.ts'
 
@@ -175,6 +176,33 @@ export function previewPicOf(data: unknown): string | undefined {
 }
 
 /**
+ * Extract uploader-marked chapters / view points from `/x/player/wbi/v2` data.
+ * Returns an empty array when absent or malformed so subtitle retrieval never fails on it.
+ */
+export function parseViewPoints(data: unknown): readonly BilibiliViewPoint[] {
+  const rows = asRecordArray(asRecord(data).view_points)
+  const points: BilibiliViewPoint[] = []
+  for (const row of rows) {
+    const content = nonEmptyString(row.content)?.trim()
+    const from = numeric(row.from)
+    if (content === undefined || content.length === 0 || from === undefined || from < 0) continue
+    const rawTo = numeric(row.to)
+    const to = rawTo !== undefined && rawTo >= from ? rawTo : from
+    const rawImg = nonEmptyString(row.imgUrl) ?? nonEmptyString(row.img_url)
+    const imgUrl = rawImg === undefined ? undefined : urlOf(rawImg.startsWith('//') ? 'https:' + rawImg : rawImg)
+    points.push({
+      type: finiteNumber(row.type, 2),
+      from,
+      to,
+      content,
+      ...(imgUrl !== undefined && imgUrl.length > 0 ? { imgUrl } : {}),
+    })
+  }
+  points.sort((a, b) => a.from - b.from)
+  return points
+}
+
+/**
  * Extract the track list from a player endpoint data payload.
  * @param data - the envelope data payload.
  * @returns the available tracks.
@@ -258,7 +286,7 @@ export function businessError(envelope: BilibiliEnvelope): BilibiliError {
     case -412: return new BilibiliError('bilibili risk control rejected the request' + detail, 'BILIBILI_RISK_CONTROL', { bilibiliCode: envelope.code })
     case -403: return new BilibiliError('bilibili denied the request' + detail, 'BILIBILI_FORBIDDEN', { bilibiliCode: envelope.code })
     case -404: return new BilibiliError('bilibili could not find the video' + detail, 'BILIBILI_NOT_FOUND', { bilibiliCode: envelope.code })
-    case -101: return new BilibiliError('bilibili requires a logged-in cookie for this data' + detail + '; set cookieFile or BILIBILI_SESSDATA in ~/.dsh/.env (bare value)', 'BILIBILI_LOGIN_REQUIRED', { bilibiliCode: envelope.code })
+    case -101: return new BilibiliError('bilibili requires a logged-in cookie for this data' + detail + '; set cookieFile / BILIBILI_COOKIE_FILE or BILIBILI_SESSDATA in ~/.dsh/.env (bare value)', 'BILIBILI_LOGIN_REQUIRED', { bilibiliCode: envelope.code })
     default: return new BilibiliError('bilibili API error ' + String(envelope.code) + detail, 'BILIBILI_API_ERROR', { bilibiliCode: envelope.code })
   }
 }

@@ -130,7 +130,7 @@ export function requestFailure(cause: unknown, target: string | URL, label = 'bi
       'A proxy, antivirus scanner, or a local accelerator is re-signing the connection with its own root certificate, ' +
       'and this runtime trusts only its built-in CA list, not the OS certificate store. ' +
       'Either start the runtime with NODE_EXTRA_CA_CERTS pointing at the exported PEM or NODE_OPTIONS=--use-system-ca ' +
-      '(never put NODE_OPTIONS or NODE_EXTRA_CA_CERTS in ~/.dsh/.env), or point baseUrl at an endpoint you control.',
+      '(never put NODE_OPTIONS or NODE_EXTRA_CA_CERTS in ~/.dsh/.env), or point baseUrl (or BILIBILI_BASE_URL) at an endpoint you control.',
       'BILIBILI_TLS_UNTRUSTED',
       { cause },
     )
@@ -206,6 +206,11 @@ interface CoalescedState<T> {
 export class CoalescedTask<T> {
   private inflight: CoalescedState<T> | undefined
 
+  /** Whether an in-flight shared execution is currently active. */
+  get active(): boolean {
+    return this.inflight !== undefined
+  }
+
   run(factory: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T> {
     if (signal?.aborted === true) {
       return Promise.reject(signal.reason)
@@ -213,7 +218,12 @@ export class CoalescedTask<T> {
     let state = this.inflight
     if (state === undefined) {
       const controller = new AbortController()
-      const promise = (async () => factory(controller.signal))()
+      // Defer factory start to a microtask so every synchronous caller registers
+      // its waiter count and AbortSignal listener before factory runs.
+      const promise = Promise.resolve().then(() => {
+        if (controller.signal.aborted) throw controller.signal.reason
+        return factory(controller.signal)
+      })
       state = { promise, controller, waiters: 0 }
       this.inflight = state
       const current = state
@@ -257,5 +267,81 @@ export class CoalescedTask<T> {
         },
       )
     })
+  }
+}
+
+/**
+ * Bounded in-memory LRU cache with per-entry TTL.
+ * Accessing an unexpired entry refreshes its recency to the tail of the Map.
+ */
+export class TtlLruCache<K, V> {
+  private readonly entries = new Map<K, { value: V; fetchedAt: number }>()
+  private readonly maxEntries: number
+  private readonly ttlMs: number
+  private readonly now: () => number
+
+  constructor(maxEntries: number, ttlMs: number, now: () => number = Date.now) {
+    this.maxEntries = Math.max(1, maxEntries)
+    this.ttlMs = Math.max(0, ttlMs)
+    this.now = now
+  }
+
+  get size(): number {
+    return this.entries.size
+  }
+
+  get(key: K): V | undefined {
+    if (this.ttlMs <= 0) return undefined
+    const entry = this.entries.get(key)
+    if (entry === undefined) return undefined
+    if (this.now() - entry.fetchedAt >= this.ttlMs) {
+      this.entries.delete(key)
+      return undefined
+    }
+    this.entries.delete(key)
+    this.entries.set(key, entry)
+    return entry.value
+  }
+
+  set(key: K, value: V): void {
+    if (this.ttlMs <= 0) return
+    if (this.entries.has(key)) {
+      this.entries.delete(key)
+    } else if (this.entries.size >= this.maxEntries) {
+      const oldest = this.entries.keys().next().value
+      if (oldest !== undefined) this.entries.delete(oldest)
+    }
+    this.entries.set(key, { value, fetchedAt: this.now() })
+  }
+
+  delete(key: K): boolean {
+    return this.entries.delete(key)
+  }
+
+  clear(): void {
+    this.entries.clear()
+  }
+}
+
+/**
+ * Per-key Promise coalescing that preserves CoalescedTask's caller-isolated
+ * AbortSignal semantics and cleans up idle key slots automatically.
+ */
+export class KeyedCoalescedTasks<K, V> {
+  private readonly tasks = new Map<K, CoalescedTask<V>>()
+
+  run(key: K, factory: (signal: AbortSignal) => Promise<V>, signal?: AbortSignal): Promise<V> {
+    let task = this.tasks.get(key)
+    if (task === undefined) {
+      task = new CoalescedTask<V>()
+      this.tasks.set(key, task)
+    }
+    const current = task
+    const cleanup = (): void => {
+      if (!current.active && this.tasks.get(key) === current) {
+        this.tasks.delete(key)
+      }
+    }
+    return current.run(factory, signal).finally(cleanup)
   }
 }

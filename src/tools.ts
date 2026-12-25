@@ -17,6 +17,7 @@ import type {
   BilibiliSubtitlesResult,
   BilibiliVideoDetail,
   BilibiliVideoSummary,
+  BilibiliViewPoint,
 } from './types.ts'
 
 type HarnessErrorCtor = new (message: string, code: string, options?: ErrorOptions) => Error & { readonly code: string }
@@ -156,7 +157,9 @@ export function formatSearchOutput(result: BilibiliSearchResult): string {
   }
   const lines = result.items.map((item: BilibiliVideoSummary) => {
     const meta: string[] = []
-    if (item.author.length > 0) meta.push('UP: ' + item.author)
+    if (item.author.length > 0) {
+      meta.push('UP: ' + item.author + (item.authorMid > 0 ? ' (mid ' + String(item.authorMid) + ')' : ''))
+    }
     meta.push('play: ' + String(item.play))
     if (item.duration.length > 0) meta.push('duration: ' + item.duration)
     if (item.publishAt.length > 0) meta.push('published: ' + item.publishAt.slice(0, 10))
@@ -400,6 +403,8 @@ export interface BilibiliSubtitleOutput {
   cueCount: number
   truncated: boolean
   nextOffset?: number
+  timeRange?: string
+  viewPoints?: BilibiliViewPoint[]
   transcript: string
 }
 
@@ -411,7 +416,8 @@ function clock(seconds: number): string {
 }
 
 /**
- * Validate the bvid, optional multi-part selector, language preference, and timestamp toggle.
+ * Validate the bvid, optional multi-part selector, language preference,
+ * time-window bounds, and timestamp toggle.
  * @param args - the schema-validated bilibili_subtitles arguments.
  * @returns the accepted inputs.
  */
@@ -422,6 +428,8 @@ export function parseSubtitleArgs(args: {
   language?: string
   includeTimestamps?: boolean
   offset?: number
+  startSec?: number
+  endSec?: number
 }): {
   bvid: string
   cid?: number
@@ -429,6 +437,8 @@ export function parseSubtitleArgs(args: {
   language?: string
   includeTimestamps?: boolean
   offset?: number
+  startSec?: number
+  endSec?: number
 } {
   const bvid = args.bvid.trim()
   if (bvid.length === 0) throw new BilibiliError('bvid must be a non-empty string', 'BILIBILI_BAD_REQUEST')
@@ -436,6 +446,9 @@ export function parseSubtitleArgs(args: {
   if (args.cid !== undefined && (!Number.isInteger(args.cid) || args.cid < 1)) throw new BilibiliError('cid must be a positive integer', 'BILIBILI_BAD_REQUEST')
   if (args.page !== undefined && (!Number.isInteger(args.page) || args.page < 1)) throw new BilibiliError('page must be a positive integer', 'BILIBILI_BAD_REQUEST')
   if (args.offset !== undefined && (!Number.isInteger(args.offset) || args.offset < 0)) throw new BilibiliError('offset must be a non-negative integer', 'BILIBILI_BAD_REQUEST')
+  if (args.startSec !== undefined && (!Number.isFinite(args.startSec) || args.startSec < 0)) throw new BilibiliError('startSec must be a non-negative number', 'BILIBILI_BAD_REQUEST')
+  if (args.endSec !== undefined && (!Number.isFinite(args.endSec) || args.endSec <= 0)) throw new BilibiliError('endSec must be a positive number', 'BILIBILI_BAD_REQUEST')
+  if (args.startSec !== undefined && args.endSec !== undefined && args.endSec <= args.startSec) throw new BilibiliError('endSec must be greater than startSec', 'BILIBILI_BAD_REQUEST')
   const language = args.language === undefined ? undefined : args.language.trim()
   if (language !== undefined && language.length === 0) throw new BilibiliError('language must be a non-empty string', 'BILIBILI_BAD_REQUEST')
   return {
@@ -445,6 +458,8 @@ export function parseSubtitleArgs(args: {
     ...language === undefined ? {} : { language },
     ...args.includeTimestamps === true ? { includeTimestamps: true } : {},
     ...args.offset === undefined || args.offset === 0 ? {} : { offset: args.offset },
+    ...args.startSec === undefined ? {} : { startSec: args.startSec },
+    ...args.endSec === undefined ? {} : { endSec: args.endSec },
   }
 }
 
@@ -461,24 +476,44 @@ export function boundTranscript(transcript: string, maxChars: number): { transcr
 
 /**
  * Project one provider result into the bounded output value, supporting
- * character `offset` continuation for multi-hour transcripts.
+ * optional `[startSec, endSec]` time-window filtering and character `offset`
+ * continuation for multi-hour transcripts.
  */
-export function subtitleOutput(result: BilibiliSubtitlesResult, maxChars: number, includeTimestamps = false, offset = 0): BilibiliSubtitleOutput {
+export function subtitleOutput(
+  result: BilibiliSubtitlesResult,
+  maxChars: number,
+  includeTimestamps = false,
+  offset = 0,
+  startSec?: number,
+  endSec?: number,
+): BilibiliSubtitleOutput {
+  const hasRange = startSec !== undefined || endSec !== undefined
+  const activeCues = hasRange
+    ? result.cues.filter(cue =>
+        (startSec === undefined || cue.to >= startSec) &&
+        (endSec === undefined || cue.from <= endSec),
+      )
+    : result.cues
   const raw = includeTimestamps
-    ? result.cues.map(cue => '[' + clock(cue.from) + '] ' + cue.content).join('\n')
-    : result.transcript
+    ? activeCues.map(cue => '[' + clock(cue.from) + '] ' + cue.content).join('\n')
+    : (hasRange ? activeCues.map(cue => cue.content).join('\n') : result.transcript)
   const start = Math.max(0, Math.min(offset, raw.length))
   const sliced = raw.slice(start)
   const bounded = boundTranscript(sliced, maxChars)
   const nextOffset = bounded.truncated ? start + bounded.transcript.length : undefined
+  const timeRange = hasRange
+    ? (startSec !== undefined ? clock(startSec) : '00:00') + '..' + (endSec !== undefined ? clock(endSec) : 'end')
+    : undefined
   return {
     bvid: result.bvid,
     cid: result.cid,
     language: result.language,
     trackCount: result.trackCount,
-    cueCount: result.cues.length,
+    cueCount: activeCues.length,
     truncated: bounded.truncated,
     ...(nextOffset === undefined ? {} : { nextOffset }),
+    ...(timeRange === undefined ? {} : { timeRange }),
+    ...(result.viewPoints !== undefined && result.viewPoints.length > 0 ? { viewPoints: [...result.viewPoints] } : {}),
     transcript: bounded.transcript,
   }
 }
@@ -487,13 +522,23 @@ export function subtitleOutput(result: BilibiliSubtitlesResult, maxChars: number
  * Format the bounded output as the model-facing text block.
  */
 export function formatSubtitleOutput(output: BilibiliSubtitleOutput): string {
-  const header = 'Subtitle transcript for ' + output.bvid + ' (language ' + output.language + ', ' + String(output.cueCount) + ' cues)'
+  const rangePart = output.timeRange !== undefined ? ', range ' + output.timeRange : ''
+  const headerLines = [
+    'Subtitle transcript for ' + output.bvid + ' (language ' + output.language + ', ' + String(output.cueCount) + ' cues' + rangePart + ')',
+  ]
+  if (output.viewPoints !== undefined && output.viewPoints.length > 0) {
+    const shown = output.viewPoints.slice(0, 20)
+    const chapterText = shown.map(vp => '[' + clock(vp.from) + '] ' + vp.content).join(' | ')
+    const extra = output.viewPoints.length > shown.length ? ' (+' + String(output.viewPoints.length - shown.length) + ' more)' : ''
+    headerLines.push('Chapters: ' + chapterText + extra)
+  }
   const notice = output.truncated
     ? (output.nextOffset !== undefined
       ? '\n\n(Transcript truncated at character limit; call again with offset=' + String(output.nextOffset) + ' to continue reading.)'
       : '\n\n(Transcript truncated.)')
     : ''
-  return header + '\n\n' + output.transcript + notice
+  const body = output.transcript.length > 0 ? output.transcript : '(No subtitle cues in this time window.)'
+  return headerLines.join('\n') + '\n\n' + body + notice
 }
 
 /**
@@ -526,7 +571,7 @@ export function applyBilibiliSubtitleTool(ctx: Context, service: BilibiliProvide
   ctx.tools.register(defineTool({
     name: 'bilibili_subtitles',
     host: 'independent',
-    description: 'Fetch one bilibili video\'s subtitle transcript by bvid (supports multi-part videos via page or cid, and optional [mm:ss] timestamps). Returns the merged cue text (language, cue count, and truncation flag included). Videos without an accessible track fail with a structured error.',
+    description: 'Fetch one bilibili video\'s subtitle transcript by bvid (supports multi-part videos via page or cid, optional [mm:ss] timestamps, [startSec, endSec] time-window filtering, offset continuation, and chapter view_points when exposed). Videos without an accessible track fail with a structured error.',
     parameters: {
       bvid: { type: 'string', required: true, description: 'The video BV/av id or share link (e.g. BV1GJ411x7h7).' },
       page: { type: 'number', description: 'Optional 1-based part number for multi-part videos.' },
@@ -534,6 +579,8 @@ export function applyBilibiliSubtitleTool(ctx: Context, service: BilibiliProvide
       language: { type: 'string', description: 'Preferred subtitle language tag (e.g. zh-CN). Exact match wins; otherwise the first track.' },
       includeTimestamps: { type: 'boolean', description: 'Prefix each line with [mm:ss] timestamps (default false).' },
       offset: { type: 'number', description: '0-based character offset for continuing long truncated transcripts (default 0).' },
+      startSec: { type: 'number', description: 'Optional start timestamp in seconds to filter cues.' },
+      endSec: { type: 'number', description: 'Optional end timestamp in seconds (> 0) to filter cues.' },
     },
     output: {
       schema: {
@@ -547,6 +594,21 @@ export function applyBilibiliSubtitleTool(ctx: Context, service: BilibiliProvide
           cueCount: { type: 'number', required: true },
           truncated: { type: 'boolean', required: true },
           nextOffset: { type: 'number' },
+          timeRange: { type: 'string' },
+          viewPoints: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                type: { type: 'number', required: true },
+                from: { type: 'number', required: true },
+                to: { type: 'number', required: true },
+                content: { type: 'string', required: true },
+                imgUrl: { type: 'string' },
+              },
+            },
+          },
           transcript: { type: 'string', required: true },
         },
       },
@@ -559,7 +621,7 @@ export function applyBilibiliSubtitleTool(ctx: Context, service: BilibiliProvide
       try {
         const input = parseSubtitleArgs({ ...args, bvid: await resolveBvidInput(args.bvid, exec.signal, userAgent) })
         const result = await service.subtitles(input, exec.signal)
-        return subtitleOutput(result, maxChars, input.includeTimestamps === true, input.offset ?? 0)
+        return subtitleOutput(result, maxChars, input.includeTimestamps === true, input.offset ?? 0, input.startSec, input.endSec)
       } catch (error: unknown) {
         rethrowBilibiliToolError(error)
       }

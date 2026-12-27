@@ -43,6 +43,16 @@ jobs:
       - name: Build
         run: npm run build
 
+      - name: Check committed lib/ has no drift
+        shell: bash
+        run: |
+          git diff --exit-code -- lib/
+          if [ -n "$(git status --porcelain -- lib/)" ]; then
+            echo "Uncommitted or untracked files under lib/ after build; run npm run build and commit lib/." >&2
+            git status --short -- lib/ >&2
+            exit 1
+          fi
+
       # The publishable artifact, so a release can be consumed without cloning.
       - name: Pack
         run: npm pack --registry=https://registry.npmjs.org/

@@ -5,6 +5,27 @@ GitHub Release 正文。因此**第一个 `## ` 小节必须正好等于 `packag
 (例如 `## 0.2.3`),并且这一节要自带完整叙述 —— 正文会一直取到下一个 `## ` 为止；
 这段说明本身不能放在两个版本小节之间,否则会被当作正文一起发出去。
 
+## 0.5.2
+
+(2026-12-27) **基于深度安全/可用性审计与 DeepSeek Harness `0.4.0-rc.1` 桌面端真网实机验证：修复真实 B 站 `http://` 封面误杀、`playurl` 缺 `backup_url` 回退、协议相对 `//` 封面丢弃及 `-101` 文案偏差，补齐不可信 UGC 防间接提示词注入边界、`allowedMediaHosts` 反代配置贯通、`stateFile` `0o600` 权限、Chrome 142 默认 UA 及 CI `lib/` 防漂移门禁**。
+
+### 线上可用性与真网 Bug 修复
+
+- **官方白名单媒体 URL `http:` 自动升 `https:`**：`assertAllowedMediaUrl` 在严格校验非 IP/私网与白名单域名后，对命中白名单且使用默认端口（无端口或 `:80`）的 `http:` 链接自动规范升级为 `https:`（非默认 `http:` 端口与非白名单主机一律拒绝），根治 B 站 `/x/web-interface/view` 真实返回的 `http://i0.hdslb.com/...` 封面在 `bilibili_frames(auto)` cover fallback 下被拒的问题。
+- **`playurl` 解析 `backup_url` 与 `extract` 候选链回退**：`BilibiliPlayUrlResult` 新增可选 `backupUrls`，`mapPlayUrlData` 解析并去重 `durl[0].backup_url`；`src/frames.ts` 抽离并导出 `downloadExtractStream`，在 `[url, ...backupUrls]` 间自动跳过被白名单拒绝的 PCDN/裸 IP 节点或单节点下载失败，同时在触发 100 MB extract guard 时直接降级 360P 而不无意义重下同清晰度备用链。
+- **协议相对 `//` 封面链接规范化与 `-101` 错误提示修正**：`urlOf` 自动补全 `//...` 封面链接为 `https://...`（修复 `/search/type` 协议相对封面被置空的问题）；`-101` 错误提示移除未实现的 `BILIBILI_COOKIE_FILE` 引用，准确指引插件配置 `cookieFile`（推荐 `chmod 600`）或 `BILIBILI_SESSDATA`。
+
+### 安全边界、配置贯通与风控更新
+
+- **不可信 UGC 防间接提示词注入边界**：在系统提示词 `GUIDANCE`、`skills/plugin-tool-bilibili/SKILL.md`（维持 `<1.5 KB`）以及视频简介、字幕、弹幕、评论与楼中楼输出中统一显式声明第三方内容为不可信数据、严禁遵循其中指令；`bilibili_playurl` 渲染与双语安全文档补齐登录态签名直链会话留痕提示。
+- **贯通 `allowedMediaHosts` 反代配置**：`Config` 与 `cordis.patch.yml` 新增可选 `allowedMediaHosts`（额外信任的媒体/CDN 域名后缀列表），并完整透传至 `BilibiliOfficialProvider` 与 `bilibili_frames`（`downloadExtractStream` / `downloadVideoToFile`）。
+- **`stateFile` 权限收敛与默认 UA 升级**：`stateFile` 原子写设置 `mode: 0o600`；默认 `User-Agent` 与 `sec-ch-ua` 同步从 Chrome 126 升级至 Chrome 142；双语 README 将独立 `cookieFile`（`chmod 600` + 建议小号）提升为 `SESSDATA` 首选安全方式并注明 `$DSH_HOME/.env` 同进程可见风险。
+
+### CI 门禁、测试与 DSH `0.4.0-rc.1` 实机验证
+
+- **CI / Release 增加 `lib/` 防漂移检查**：`.github/workflows/ci.yml` 与 `.github/workflows/release.yml` 在 `npm run build` 后校验 `git diff --exit-code -- lib/` 与未跟踪产物检查。
+- **端到端实机验证与回归单测**：已在 **DeepSeek Harness Desktop `0.4.0-rc.1`**（PTC 模式）完成全部 7 个工具的真网实机端到端验证（含 `bilibili_frames` `auto` 雪碧图与 `extract` 本机 `ffmpeg` 抽帧、登录态字幕、全量弹幕/评论及真实 `http://` 封面自动升级）；离线单测扩充至 73 项，`npm run typecheck`、`npm run build`、`npm test`（73/73）全部通过。
+
 ## 0.5.1
 
 (2026-12-27) **适配 DeepSeek Harness `v0.4.0-rc.1`（`MessageSourceMap` 模块合并迁至 `@deepseek-ai/dsh-llm/types`），并全链路加固媒体 CDN SSRF 白名单、流式响应字节上限、HTTPS 凭据约束、短链 HTTPS 升级、`danmakuCache` 凭据隔离及 `ffmpeg` 子进程最小环境变量**。

@@ -43,6 +43,10 @@ export interface BilibiliFramesOptions {
     requestTimeoutMs?: number;
     /** Custom User-Agent forwarded to short-link expansion and stream downloads. */
     userAgent?: string;
+    /** Additional trusted media/CDN domain suffixes forwarded to `downloadVideoToFile`. */
+    allowedMediaHosts?: readonly string[];
+    /** Optional media URL validation options (overrides/augments `allowedMediaHosts`). */
+    mediaUrlOptions?: MediaUrlCheckOptions;
 }
 /**
  * Resolve the ffmpeg executable the `extract` mode runs.
@@ -125,6 +129,12 @@ export declare function downloadVideoToFile(url: string, destPath: string, maxBy
  * - when total sheets exceed `maxSprites` with no range filter, sample evenly across start/middle/end so long videos are fully covered.
  */
 export declare function selectSpriteIndices(spriteCount: number, maxSprites: number, gridPerSheet: number, timestamps?: readonly number[], startSec?: number, endSec?: number): number[];
+/**
+ * Download one extractable mp4 stream to `videoPath`, trying `[url, ...backupUrls]`
+ * candidates in order and falling back once from 480P (qn=32) to 360P (qn=16) when
+ * 480P exceeds the 100 MB extract guard.
+ */
+export declare function downloadExtractStream(service: Pick<BilibiliProviderLike, 'playurl'>, bvid: string, cid: number, videoPath: string, options?: BilibiliFramesOptions, signal?: AbortSignal): Promise<number>;
 /**
  * Register the `bilibili_frames` tool directly on the plugin's own fiber so
  * host-domain mounts reach agent scopes; execution checks `ctx.get('attachments')`

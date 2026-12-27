@@ -59,6 +59,10 @@ export interface BilibiliFramesOptions {
   requestTimeoutMs?: number
   /** Custom User-Agent forwarded to short-link expansion and stream downloads. */
   userAgent?: string
+  /** Additional trusted media/CDN domain suffixes forwarded to `downloadVideoToFile`. */
+  allowedMediaHosts?: readonly string[]
+  /** Optional media URL validation options (overrides/augments `allowedMediaHosts`). */
+  mediaUrlOptions?: MediaUrlCheckOptions
 }
 
 /**
@@ -514,6 +518,93 @@ function isExtractSizeGuardError(error: unknown): boolean {
     error.message.includes('extract guard')
 }
 
+function resolveMediaUrlOptions(options: BilibiliFramesOptions): MediaUrlCheckOptions | undefined {
+  const mergedAllowedHosts = [
+    ...(options.allowedMediaHosts ?? []),
+    ...(options.mediaUrlOptions?.allowedMediaHosts ?? []),
+  ]
+  if (options.mediaUrlOptions?.allowUntrustedMediaHosts !== true && mergedAllowedHosts.length === 0) {
+    return undefined
+  }
+  return {
+    ...(options.mediaUrlOptions?.allowUntrustedMediaHosts === true ? { allowUntrustedMediaHosts: true } : {}),
+    ...(mergedAllowedHosts.length > 0 ? { allowedMediaHosts: mergedAllowedHosts } : {}),
+  }
+}
+
+/**
+ * Download one extractable mp4 stream to `videoPath`, trying `[url, ...backupUrls]`
+ * candidates in order and falling back once from 480P (qn=32) to 360P (qn=16) when
+ * 480P exceeds the 100 MB extract guard.
+ */
+export async function downloadExtractStream(
+  service: Pick<BilibiliProviderLike, 'playurl'>,
+  bvid: string,
+  cid: number,
+  videoPath: string,
+  options: BilibiliFramesOptions = {},
+  signal?: AbortSignal,
+): Promise<number> {
+  const dlTimeout = options.requestTimeoutMs ?? BILIBILI_FRAMES_DOWNLOAD_TIMEOUT_MS
+  const effectiveMediaOptions = resolveMediaUrlOptions(options)
+  let firstPlay: { quality: number; urls: Set<string> } | undefined
+  const downloadAtQuality = async (qn: number, skipUrls?: ReadonlySet<string>): Promise<number> => {
+    const play = await service.playurl({ bvid, cid, qn }, signal)
+    const candidates: string[] = []
+    const seenCandidates = new Set<string>()
+    for (const rawCandidate of [play.url, ...(play.backupUrls ?? [])]) {
+      const candidate = rawCandidate.trim()
+      if (candidate.length === 0 || seenCandidates.has(candidate)) continue
+      seenCandidates.add(candidate)
+      candidates.push(candidate)
+    }
+    if (firstPlay === undefined) firstPlay = { quality: play.quality, urls: new Set(candidates) }
+    const eligible = skipUrls === undefined
+      ? candidates
+      : candidates.filter(candidate => !skipUrls.has(candidate))
+    if (eligible.length === 0) {
+      throw new BilibiliError(
+        'bilibili_frames: fallback stream matches oversized stream; use mode=auto instead',
+        'BILIBILI_FRAMES_UNAVAILABLE',
+      )
+    }
+    if (play.size > BILIBILI_FRAMES_MAX_DOWNLOAD_BYTES) {
+      throw new BilibiliError(
+        'bilibili_frames: video stream is ' + (play.size / 1024 / 1024).toFixed(1) +
+        ' MB, exceeding the 100.0 MB extract guard; use mode=auto instead',
+        'BILIBILI_FRAMES_UNAVAILABLE',
+      )
+    }
+    let lastError: unknown
+    for (const candidate of eligible) {
+      try {
+        return await downloadVideoToFile(
+          candidate,
+          videoPath,
+          BILIBILI_FRAMES_MAX_DOWNLOAD_BYTES,
+          dlTimeout,
+          signal,
+          options.userAgent,
+          effectiveMediaOptions,
+        )
+      } catch (err: unknown) {
+        if (signal?.aborted === true || isExtractSizeGuardError(err)) throw err
+        lastError = err
+      }
+    }
+    throw lastError
+  }
+  try {
+    return await downloadAtQuality(32)
+  } catch (firstErr: unknown) {
+    if (!isExtractSizeGuardError(firstErr) || (firstPlay !== undefined && firstPlay.quality > 0 && firstPlay.quality <= 16)) {
+      throw firstErr
+    }
+    // Fallback once to 360P (qn=16) when 480P exceeds the 100 MB guard.
+    return await downloadAtQuality(16, firstPlay?.urls)
+  }
+}
+
 /** Content blocks for one frames outcome: a text envelope plus every image. */
 function framesContent(value: BilibiliFramesValue): ContentBlock[] {
   const envelopeLines = [
@@ -645,35 +736,7 @@ export function applyBilibiliFramesTool(ctx: Context, service: BilibiliProviderL
               throw new BilibiliError('bilibili_frames: ffmpeg is not available (' + ffmpeg + '); set the plugin config ffmpegPath (or BILI_FFMPEG), use mode=auto (preview sprite), or install ffmpeg', 'BILIBILI_FRAMES_UNAVAILABLE')
             }
             const videoPath = join(tmp, 'video.mp4')
-            const dlTimeout = options.requestTimeoutMs ?? BILIBILI_FRAMES_DOWNLOAD_TIMEOUT_MS
-            let firstPlay: { quality: number; url: string } | undefined
-            const downloadAtQuality = async (qn: number, skipUrl?: string): Promise<void> => {
-              const play = await service.playurl({ bvid: input.bvid, cid: targetCid, qn }, exec.signal)
-              if (firstPlay === undefined) firstPlay = { quality: play.quality, url: play.url }
-              if (skipUrl !== undefined && play.url === skipUrl) {
-                throw new BilibiliError(
-                  'bilibili_frames: fallback stream matches oversized stream; use mode=auto instead',
-                  'BILIBILI_FRAMES_UNAVAILABLE',
-                )
-              }
-              if (play.size > BILIBILI_FRAMES_MAX_DOWNLOAD_BYTES) {
-                throw new BilibiliError(
-                  'bilibili_frames: video stream is ' + (play.size / 1024 / 1024).toFixed(1) +
-                  ' MB, exceeding the 100.0 MB extract guard; use mode=auto instead',
-                  'BILIBILI_FRAMES_UNAVAILABLE',
-                )
-              }
-              await downloadVideoToFile(play.url, videoPath, BILIBILI_FRAMES_MAX_DOWNLOAD_BYTES, dlTimeout, exec.signal, options.userAgent)
-            }
-            try {
-              await downloadAtQuality(32)
-            } catch (firstErr: unknown) {
-              if (!isExtractSizeGuardError(firstErr) || (firstPlay !== undefined && firstPlay.quality > 0 && firstPlay.quality <= 16)) {
-                throw firstErr
-              }
-              // Fallback once to 360P (qn=16) when 480P exceeds the 100 MB guard.
-              await downloadAtQuality(16, firstPlay?.url)
-            }
+            await downloadExtractStream(service, input.bvid, targetCid, videoPath, options, exec.signal)
             const frames = await extractFrames(ffmpeg, videoPath, tmp, targetDuration, input.count, input.startSec, input.endSec, exec.signal)
             for (const framePath of frames.slice(0, maxImages)) {
               const data = new Uint8Array(await readFile(framePath))

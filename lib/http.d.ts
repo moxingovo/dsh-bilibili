@@ -21,7 +21,7 @@ export interface MediaUrlCheckOptions {
     readonly allowedMediaHosts?: readonly string[];
 }
 /** Default browser-identifying User-Agent header. */
-export declare const BILIBILI_DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
+export declare const BILIBILI_DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36";
 /**
  * The headers a real browser sends to bilibili beside its user agent.
  *
@@ -61,9 +61,10 @@ export declare function isLoopbackHostname(hostname: string): boolean;
 export declare function isCredentialSafeUrl(url: URL): boolean;
 /**
  * Validate a Bilibili media/subtitle/stream URL against SSRF and protocol downgrade:
- * - Enforces `https:` (normalizing protocol-relative `//...` to `https://...`);
+ * - Normalizes protocol-relative `//...` to `https://...`;
  * - Rejects embedded userinfo, IP literals, and loopback/private/link-local hostnames;
- * - Requires hostname to match official Bilibili media/CDN domains (or explicit `allowedMediaHosts`).
+ * - Requires hostname to match official Bilibili media/CDN domains (or explicit `allowedMediaHosts`);
+ * - Automatically upgrades default-port `http:` URLs on allowlisted hosts to `https:` (refusing non-default `http:` ports and non-HTTP schemes).
  * Pass `{ allowUntrustedMediaHosts: true }` only in local tests.
  */
 export declare function assertAllowedMediaUrl(rawUrl: string, options?: MediaUrlCheckOptions): URL;

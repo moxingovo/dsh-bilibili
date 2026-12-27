@@ -6,7 +6,10 @@
       config:
         # 可选：自定义 B 站 API 基地址（支持带路径前缀的反代）
         # baseUrl: https://api.bilibili.com
-        # 可选：存放裸 SESSDATA 或完整 Cookie 头的文件路径（每次请求热读取，优先于 cookieEnv）
+        # 可选：额外信任的媒体/CDN 域名后缀列表（用于反代改写媒体链接时放行）
+        # allowedMediaHosts:
+        #   - cdn.example.com
+        # 可选：存放裸 SESSDATA 或完整 Cookie 头的文件路径（推荐权限 chmod 600，每次请求热读取，优先于 cookieEnv）
         # cookieFile: ~/.dsh/bilibili-sessdata.txt
         # 可选：B 站 SESSDATA 登录凭证的环境变量名；留空则匿名
         cookieEnv: BILIBILI_SESSDATA

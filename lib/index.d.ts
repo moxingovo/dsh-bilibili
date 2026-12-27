@@ -17,7 +17,7 @@ export type { BilibiliComment, BilibiliCommentRepliesResult, BilibiliCommentRepl
 export { BILIBILI_SEARCH_DEFAULT_PAGE_SIZE, BILIBILI_SUBTITLES_MAX_CHARS, BVID_PATTERN, PLAYURL_QUALITIES, applyBilibiliSearchTool, applyBilibiliVideoTool, applyBilibiliSubtitleTool, applyBilibiliPlayUrlTool, boundTranscript, formatPlayUrlOutput, formatSearchOutput, formatSubtitleOutput, formatVideoOutput, parsePlayUrlArgs, parseSearchArgs, parseSubtitleArgs, parseVideoArgs, presentSearchCall, presentSearchResult, presentSubtitleCall, presentSubtitleResult, presentVideoCall, presentVideoResult, rethrowBilibiliToolError, subtitleOutput, } from './tools.ts';
 export type { BilibiliPlayUrlArgs, BilibiliSearchArgs, BilibiliSubtitleOutput } from './tools.ts';
 export { MIXIN_KEY_ENC_TAB, mixinKey, wbiSign } from './wbi.ts';
-export { BILIBILI_FRAMES_DEFAULT_COUNT, BILIBILI_FRAMES_DOWNLOAD_TIMEOUT_MS, BILIBILI_FRAMES_MAX_COUNT, BILIBILI_FRAMES_MAX_DOWNLOAD_BYTES, DEFAULT_FFMPEG_ENV, FRAME_MODES, applyBilibiliFramesTool, buildMinimalSubprocessEnv, downloadVideoToFile, imageMediaTypeOf, parseFramesArgs, resolveFfmpegCommand, runCommand, selectSpriteIndices, } from './frames.ts';
+export { BILIBILI_FRAMES_DEFAULT_COUNT, BILIBILI_FRAMES_DOWNLOAD_TIMEOUT_MS, BILIBILI_FRAMES_MAX_COUNT, BILIBILI_FRAMES_MAX_DOWNLOAD_BYTES, DEFAULT_FFMPEG_ENV, FRAME_MODES, applyBilibiliFramesTool, buildMinimalSubprocessEnv, downloadExtractStream, downloadVideoToFile, imageMediaTypeOf, parseFramesArgs, resolveFfmpegCommand, runCommand, selectSpriteIndices, } from './frames.ts';
 export type { BilibiliFrameImage, BilibiliFrameMode, BilibiliFramesArgs, BilibiliFramesOptions, BilibiliFramesValue } from './frames.ts';
 export { BILIBILI_COMMENTS_MAX_CHARS, BILIBILI_DANMAKU_DEFAULT_LIMIT, BILIBILI_DANMAKU_MAX_CHARS, BILIBILI_DANMAKU_MAX_LIMIT, DANMAKU_MODES, applyBilibiliCommentsTool, applyBilibiliDanmakuTool, commentsValue, danmakuValue, parseCommentsArgs, parseDanmakuArgs, } from './social.ts';
 export type { BilibiliCommentsArgs, BilibiliDanmakuArgs, BilibiliDanmakuValue } from './social.ts';
@@ -48,6 +48,8 @@ export interface Config {
     cookieEnv?: string;
     /** Optional file path to persist non-sensitive anonymous handshake state (WBI keys + allowlisted anonymous cookies such as buvid3; never stores SESSDATA). */
     stateFile?: string;
+    /** Optional additional trusted media/CDN domain suffixes (for reverse proxies rewriting media URLs). */
+    allowedMediaHosts?: string[];
     /** ffmpeg executable for bilibili_frames extract mode (absolute path or PATH name). */
     ffmpegPath?: string;
     /** User-Agent header. */

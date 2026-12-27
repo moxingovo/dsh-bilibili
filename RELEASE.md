@@ -18,7 +18,7 @@
 ## 1. 改版本号与同步文档（顺序不能颠倒）
 
 1. 更新 `package.json` 的 `version`（可用 `npm version <x.y.z> --no-git-tag-version` 同步 `package-lock.json`）。
-2. 在 `CHANGELOG.md` **顶部**新增一节，标题必须严格等于 `## <version>`（例如 `## 0.5.1`），供 Release CI 截取正文。
+2. 在 `CHANGELOG.md` **顶部**新增一节，标题必须严格等于 `## <version>`（例如 `## 0.5.2`），供 Release CI 截取正文。
 3. 同步更新 `skills/plugin-tool-bilibili/SKILL.md`、`README.md` 与 `docs/README.zh.md` 中的版本号、测试条数、工具清单与错误码表。
 
 ## 2. 本地验证与 Pre-Tag 门禁
@@ -30,7 +30,7 @@ git fetch origin --tags
 npm ci --registry=https://registry.npmjs.org/
 npm run typecheck   # 覆盖 src/ 与 tests/
 npm run build       # 产物输出至 lib/，随提交一起更新
-npm test            # 70 项离线测试（HTTP 全部 mock）
+npm test            # 73 项离线测试（HTTP 全部 mock）
 
 # 提前校验 npm 登录状态与真实打包清单（防止先推 Tag 后发包失败）
 npm whoami --registry=https://registry.npmjs.org/
@@ -44,12 +44,12 @@ npm pack --dry-run --registry=https://registry.npmjs.org/
 ```powershell
 cd path/to/dsh-bilibili
 git status --short
-git add src lib tests skills docs package.json package-lock.json tsconfig.typecheck.json cordis.patch.yml CHANGELOG.md README.md RELEASE.md
+git add .github/workflows/ci.yml .github/workflows/release.yml src lib tests skills docs package.json package-lock.json tsconfig.typecheck.json cordis.patch.yml CHANGELOG.md README.md RELEASE.md
 git diff --cached --stat
-git commit -m "release: v0.5.1 — <一句话说明>"
-git tag v0.5.1
+git commit -m "release: v0.5.2 — <一句话说明>"
+git tag v0.5.2
 git push origin main
-git push origin v0.5.1
+git push origin v0.5.2
 ```
 
 推上去之后 `.github/workflows/release.yml` 会依次执行 `npm ci`、`npm test`、`npm run typecheck`、`npm run build`、`npm pack` 并按 `CHANGELOG.md` 首节创建带 `.tgz` 附件的 GitHub Release。
@@ -92,4 +92,5 @@ npm pack --registry=https://registry.npmjs.org/   # 产出 dsh-plugin-bilibili-<
 - `0.4.8`：DeepSeek Harness `v0.4.0-alpha.1` 适配（`engines.dsh` 放宽至 `<0.5.0-0`、补齐 `0.4.0` 与 `cordis@4.2.2-alpha.x` / `schemastery@3.20.2-alpha.x` prerelease peers、升级 `devDependencies` 与锁文件、收紧 `BilibiliErrorCode` 强类型联合并补齐运行时自解释提示、精简运行期 `SKILL.md` 并补充 `0.3.0-rc.3+` Chat 模式白名单提示）。
 - `0.5.0`：全链路登录态隔离缓存与并发去重、短链缓存、`view_points` 章节与字幕时间过滤、长视频雪碧图选图与 360P 降级、搜索补印 `mid` 及可选非敏感 `stateFile` 握手持久化。
 - `0.5.1`：适配 DeepSeek Harness `v0.4.0-rc.1`（`MessageSourceMap` 迁至 `@deepseek-ai/dsh-llm/types`、`cordis@~4.3.0`、`schemastery@~3.21.0`），并加固媒体 CDN 白名单、流式字节上限、HTTPS 凭据约束、短链 HTTPS 升级、`danmakuCache` 凭据隔离及 `ffmpeg` 子进程最小环境变量。
+- `0.5.2`：基于真网与 DeepSeek Harness `0.4.0-rc.1` 桌面端实机端到端验证，修复官方白名单 `http:` 封面升级、协议相对 `//` 封面规范化、`playurl` `backup_url` 候选链回退（`downloadExtractStream`）与 `-101` 文案偏差，贯通 `allowedMediaHosts` 反代配置，补齐不可信 UGC 防间接提示词注入边界、`stateFile` `0o600` 权限、Chrome 142 默认 UA 及 CI `lib/` 防漂移门禁。
 - 动工具参数或返回结构前先看 `skills/plugin-tool-bilibili/SKILL.md` —— 它和 `README.md`、`docs/README.zh.md`、`tests/` 一起构成对模型/用户的契约，须同步更新。

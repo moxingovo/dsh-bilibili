@@ -120,7 +120,7 @@ export function mapVideoData(data: unknown, bvid: string): BilibiliVideoDetail {
   }
 }
 
-/** Map a playurl payload into the normalized direct-URL result. */
+/** Map a playurl payload into the normalized direct-URL result (including deduplicated backup_url fallbacks). */
 export function mapPlayUrlData(data: unknown, bvid: string, cid: number): BilibiliPlayUrlResult {
   const record = asRecord(data)
   const durl = asRecordArray(record.durl)
@@ -128,14 +128,27 @@ export function mapPlayUrlData(data: unknown, bvid: string, cid: number): Bilibi
   if (first === undefined) {
     throw new BilibiliError('this video exposes no playable mp4 url (login or higher-quality access may be required)', 'BILIBILI_PLAYURL_UNAVAILABLE')
   }
-  const url = nonEmptyString(asRecord(first).url)
+  const firstRecord = asRecord(first)
+  const url = nonEmptyString(firstRecord.url)
   if (url === undefined) throw new BilibiliError('the playurl payload carries no stream address', 'BILIBILI_PLAYURL_UNAVAILABLE')
+  const rawBackups = Array.isArray(firstRecord.backup_url)
+    ? firstRecord.backup_url
+    : (Array.isArray(firstRecord.backupUrl) ? firstRecord.backupUrl : [])
+  const seen = new Set<string>([url])
+  const backupUrls: string[] = []
+  for (const item of rawBackups) {
+    const candidate = nonEmptyString(item)?.trim()
+    if (candidate === undefined || candidate.length === 0 || seen.has(candidate)) continue
+    seen.add(candidate)
+    backupUrls.push(candidate)
+  }
   return {
     bvid,
     cid,
     url,
+    ...(backupUrls.length > 0 ? { backupUrls } : {}),
     quality: finiteNumber(record.quality, 0),
-    size: finiteNumber(asRecord(first).size, 0),
+    size: finiteNumber(firstRecord.size, 0),
   }
 }
 
@@ -293,7 +306,7 @@ export function businessError(envelope: BilibiliEnvelope): BilibiliError {
     case -412: return new BilibiliError('bilibili risk control rejected the request' + detail, 'BILIBILI_RISK_CONTROL', { bilibiliCode: envelope.code })
     case -403: return new BilibiliError('bilibili denied the request' + detail, 'BILIBILI_FORBIDDEN', { bilibiliCode: envelope.code })
     case -404: return new BilibiliError('bilibili could not find the video' + detail, 'BILIBILI_NOT_FOUND', { bilibiliCode: envelope.code })
-    case -101: return new BilibiliError('bilibili requires a logged-in cookie for this data' + detail + '; set cookieFile / BILIBILI_COOKIE_FILE or BILIBILI_SESSDATA in ~/.dsh/.env (bare value)', 'BILIBILI_LOGIN_REQUIRED', { bilibiliCode: envelope.code })
+    case -101: return new BilibiliError('bilibili requires a logged-in cookie for this data' + detail + '; set plugin config cookieFile (recommended, chmod 600) or BILIBILI_SESSDATA in ~/.dsh/.env (bare value)', 'BILIBILI_LOGIN_REQUIRED', { bilibiliCode: envelope.code })
     default: return new BilibiliError('bilibili API error ' + String(envelope.code) + detail, 'BILIBILI_API_ERROR', { bilibiliCode: envelope.code })
   }
 }
@@ -368,13 +381,14 @@ function isoFromUnixSeconds(value: unknown): string {
   return new Date(seconds * 1000).toISOString()
 }
 
-/** A http(s) URL reading, empty for anything else. */
+/** A http(s) URL reading (normalizing protocol-relative `//...` to `https://...`), empty for anything else. */
 function urlOf(value: unknown): string {
-  const text = nonEmptyString(value)
-  if (text === undefined) return ''
+  const text = nonEmptyString(value)?.trim()
+  if (text === undefined || text.length === 0) return ''
+  const normalized = text.startsWith('//') ? 'https:' + text : text
   try {
-    const parsed = new URL(text)
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? text : ''
+    const parsed = new URL(normalized)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? normalized : ''
   } catch {
     return ''
   }

@@ -33,7 +33,7 @@ export declare function mapSearchData(data: unknown, page: number, pageSize: num
  * @returns the normalized metadata.
  */
 export declare function mapVideoData(data: unknown, bvid: string): BilibiliVideoDetail;
-/** Map a playurl payload into the normalized direct-URL result. */
+/** Map a playurl payload into the normalized direct-URL result (including deduplicated backup_url fallbacks). */
 export declare function mapPlayUrlData(data: unknown, bvid: string, cid: number): BilibiliPlayUrlResult;
 /** Map `/x/player/videoshot` payload into sprite URLs, grid dimensions, and frame timestamps. */
 export declare function mapVideoshotData(data: unknown, mediaOptions?: MediaUrlCheckOptions): BilibiliPlayerInfo;

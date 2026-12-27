@@ -180,6 +180,8 @@ export interface BilibiliPlayUrlResult {
   readonly cid: number
   /** Direct mp4 URL (single-segment durl). */
   readonly url: string
+  /** Optional fallback stream URLs from durl[0].backup_url (deduplicated against `url`). */
+  readonly backupUrls?: readonly string[]
   /** The quality actually granted (qn). */
   readonly quality: number
   /** Encoded file size in bytes. */

@@ -5,7 +5,39 @@
  * caller-isolated Promise coalescing.
  */
 
+import { isIP } from 'node:net'
 import { BilibiliError } from './types.ts'
+
+/** Maximum response bytes for image CDN fetches (16 MiB). */
+export const BILIBILI_IMAGE_MAX_BYTES = 16 * 1024 * 1024
+
+/** Maximum response bytes for subtitle CDN JSON fetches (10 MiB). */
+export const BILIBILI_SUBTITLE_MAX_BYTES = 10 * 1024 * 1024
+
+/** Maximum response bytes for API JSON/XML/Protobuf fetches (20 MiB). */
+export const BILIBILI_API_RESPONSE_MAX_BYTES = 20 * 1024 * 1024
+
+/** Official Bilibili media/CDN domain suffixes permitted for image, subtitle, and stream fetches. */
+export const BILIBILI_ALLOWED_MEDIA_HOST_SUFFIXES: readonly string[] = [
+  'hdslb.com',
+  'biliimg.com',
+  'bilivideo.com',
+  'bilivideo.cn',
+  'bilivideo.net',
+  'acgvideo.com',
+  'akamaized.net',
+  'bilibili.com',
+  'biliapi.net',
+  'biliapi.com',
+]
+
+/** Options controlling media/CDN URL validation (explicit test switch for local mock servers). */
+export interface MediaUrlCheckOptions {
+  /** Explicit test-only switch allowing non-allowlisted HTTP(S) hosts (never enables non-HTTP schemes). */
+  readonly allowUntrustedMediaHosts?: boolean
+  /** Additional trusted media domain suffixes (exact match or subdomain). */
+  readonly allowedMediaHosts?: readonly string[]
+}
 
 /** Default browser-identifying User-Agent header. */
 export const BILIBILI_DEFAULT_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36'
@@ -98,6 +130,195 @@ export function safeSlice(text: string, maxChars: number): string {
 /** Safely cancel an unread response body without leaking unhandled rejections. */
 export function cancelBody(response: Response): void {
   void response.body?.cancel().catch(() => undefined)
+}
+
+function stripBracketsAndTrailingDot(hostname: string): string {
+  let host = hostname.trim().toLowerCase()
+  if (host.startsWith('[') && host.endsWith(']')) {
+    host = host.slice(1, -1)
+  }
+  while (host.endsWith('.')) host = host.slice(0, -1)
+  return host
+}
+
+/** Return true when hostname points to a local loopback interface (localhost, 127.0.0.0/8, ::1). */
+export function isLoopbackHostname(hostname: string): boolean {
+  const host = stripBracketsAndTrailingDot(hostname)
+  if (host === 'localhost' || host.endsWith('.localhost') || host === '::1') return true
+  if (/^127(?:\.\d{1,3}){3}$/.test(host)) {
+    return host.split('.').every(part => Number(part) >= 0 && Number(part) <= 255)
+  }
+  return false
+}
+
+/**
+ * Only attach credentials (Cookie / Authorization) to HTTPS URLs, or explicit
+ * local loopback URLs used by local test/proxy servers.
+ */
+export function isCredentialSafeUrl(url: URL): boolean {
+  return url.protocol === 'https:' || isLoopbackHostname(url.hostname)
+}
+
+function isIpOrPrivateHostname(hostname: string): boolean {
+  const host = stripBracketsAndTrailingDot(hostname)
+  if (host.length === 0) return true
+  if (isIP(host) !== 0) return true
+  // Reject integer / hex / octal IPv4 literal variants (e.g. 2130706433, 0x7f000001, 0177.0.0.1)
+  if (/^(?:\d+|0x[0-9a-f]+)(?:\.(?:\d+|0x[0-9a-f]+)){0,3}$/i.test(host)) return true
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.home.arpa')
+  ) {
+    return true
+  }
+  return false
+}
+
+function matchesHostAllowlist(hostname: string, allowlist: readonly string[]): boolean {
+  const host = stripBracketsAndTrailingDot(hostname)
+  for (const rawSuffix of allowlist) {
+    const suffix = stripBracketsAndTrailingDot(rawSuffix)
+    if (suffix.length === 0) continue
+    if (host === suffix || host.endsWith('.' + suffix)) return true
+  }
+  return false
+}
+
+/**
+ * Validate a Bilibili media/subtitle/stream URL against SSRF and protocol downgrade:
+ * - Enforces `https:` (normalizing protocol-relative `//...` to `https://...`);
+ * - Rejects embedded userinfo, IP literals, and loopback/private/link-local hostnames;
+ * - Requires hostname to match official Bilibili media/CDN domains (or explicit `allowedMediaHosts`).
+ * Pass `{ allowUntrustedMediaHosts: true }` only in local tests.
+ */
+export function assertAllowedMediaUrl(rawUrl: string, options: MediaUrlCheckOptions = {}): URL {
+  const trimmed = rawUrl.trim()
+  if (trimmed.length === 0) {
+    throw new BilibiliError('bilibili media URL must be a non-empty string', 'BILIBILI_BAD_REQUEST')
+  }
+  const normalized = trimmed.startsWith('//') ? 'https:' + trimmed : trimmed
+  let parsed: URL
+  try {
+    parsed = new URL(normalized)
+  } catch (cause: unknown) {
+    throw new BilibiliError('bilibili media URL is invalid: ' + trimmed, 'BILIBILI_BAD_REQUEST', { cause })
+  }
+  if (parsed.username.length > 0 || parsed.password.length > 0) {
+    throw new BilibiliError('bilibili refused media URL containing embedded credentials', 'BILIBILI_BAD_REQUEST')
+  }
+  if (options.allowUntrustedMediaHosts === true) {
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new BilibiliError('bilibili refused non-HTTP(S) media URL (' + parsed.protocol + ')', 'BILIBILI_BAD_REQUEST')
+    }
+    return parsed
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new BilibiliError('bilibili refused non-HTTPS media URL (' + parsed.protocol + ')', 'BILIBILI_BAD_REQUEST')
+  }
+  if (isIpOrPrivateHostname(parsed.hostname)) {
+    throw new BilibiliError('bilibili refused IP or private/loopback media URL (' + parsed.hostname + ')', 'BILIBILI_BAD_REQUEST')
+  }
+  const allowed = options.allowedMediaHosts !== undefined && options.allowedMediaHosts.length > 0
+    ? [...BILIBILI_ALLOWED_MEDIA_HOST_SUFFIXES, ...options.allowedMediaHosts]
+    : BILIBILI_ALLOWED_MEDIA_HOST_SUFFIXES
+  if (!matchesHostAllowlist(parsed.hostname, allowed)) {
+    throw new BilibiliError('bilibili refused untrusted media host (' + parsed.hostname + ')', 'BILIBILI_BAD_REQUEST')
+  }
+  return parsed
+}
+
+/**
+ * Stream a Response body into a Uint8Array while enforcing a hard byte ceiling
+ * (checks Content-Length upfront and cancels the underlying stream immediately
+ * upon overflow).
+ */
+export async function readResponseBytesWithLimit(
+  response: Response,
+  maxBytes: number,
+  target: string | URL,
+  label: string,
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
+  const rawLen = response.headers.get('content-length')
+  if (rawLen !== null && rawLen.trim().length > 0) {
+    const declaredLen = Number(rawLen)
+    if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+      cancelBody(response)
+      throw new BilibiliError(
+        `${label}: response size (${declaredLen} bytes) exceeded the ${maxBytes}-byte limit`,
+        'BILIBILI_BAD_RESPONSE',
+      )
+    }
+  }
+  if (response.body === null) {
+    let buf: Uint8Array
+    try {
+      buf = new Uint8Array(await response.arrayBuffer())
+    } catch (cause: unknown) {
+      if (signal?.aborted === true) throw cause
+      throw requestFailure(cause, target, label)
+    }
+    if (buf.byteLength > maxBytes) {
+      throw new BilibiliError(
+        `${label}: response size (${buf.byteLength} bytes) exceeded the ${maxBytes}-byte limit`,
+        'BILIBILI_BAD_RESPONSE',
+      )
+    }
+    return buf
+  }
+  const reader = response.body.getReader()
+  const chunks: Uint8Array[] = []
+  let received = 0
+  let finished = false
+  try {
+    while (true) {
+      let chunk: ReadableStreamReadResult<Uint8Array>
+      try {
+        chunk = await reader.read()
+      } catch (cause: unknown) {
+        if (signal?.aborted === true) throw cause
+        throw requestFailure(cause, target, label)
+      }
+      if (chunk.done) {
+        finished = true
+        break
+      }
+      const value = chunk.value
+      if (value === undefined) continue
+      received += value.byteLength
+      if (received > maxBytes) {
+        throw new BilibiliError(
+          `${label}: response stream exceeded the ${maxBytes}-byte limit`,
+          'BILIBILI_BAD_RESPONSE',
+        )
+      }
+      chunks.push(value)
+    }
+  } finally {
+    if (!finished) await reader.cancel().catch(() => undefined)
+  }
+  const merged = new Uint8Array(received)
+  let offset = 0
+  for (const part of chunks) {
+    merged.set(part, offset)
+    offset += part.byteLength
+  }
+  return merged
+}
+
+/** Stream a Response body as UTF-8 text with a hard byte ceiling. */
+export async function readResponseTextWithLimit(
+  response: Response,
+  maxBytes: number,
+  target: string | URL,
+  label: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  const bytes = await readResponseBytesWithLimit(response, maxBytes, target, label, signal)
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8')
 }
 
 function networkCauseCode(cause: unknown): string | undefined {

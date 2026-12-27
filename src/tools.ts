@@ -25,7 +25,7 @@ type HarnessErrorCtor = new (message: string, code: string, options?: ErrorOptio
 /**
  * Resolve the host HarnessError base class from dsh-tools' own ToolArgsError
  * prototype without adding a hard dependency on @deepseek-ai/dsh-error or
- * @deepseek-ai/dsh-llm (preserving 0.1.x-0.3.x single-package compatibility and
+ * @deepseek-ai/dsh-llm (preserving 0.1.x-0.4.x single-package compatibility and
  * zero static runtime imports of optional peer packages).
  */
 function resolveHarnessErrorCtor(): HarnessErrorCtor | undefined {

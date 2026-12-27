@@ -23,7 +23,7 @@
 
 > 非官方社区插件，与 DeepSeek、哔哩哔哩官方均无关。
 >
-> **Harness 兼容性**：**0.5.0** 已针对 **DeepSeek Harness 0.4.0-alpha.1**（`@deepseek-ai/cordis@4.2.2-alpha.3`、`@deepseek-ai/schemastery@3.20.2-alpha.3`）完成全量类型检查（含 `tests/`）与离线测试，并声明 `engines.dsh: ">=0.1.0-0 <0.5.0-0"` 覆盖 0.1.0–0.4.x 范围；本系列早期版本已在 **0.2.2-rc.5**、**0.2.0-rc.2**、**0.1.7-rc.2** 与 **0.1.6-alpha.2**（Typert API Gateway）上实机验证。版本对照见[兼容性](#兼容性)。
+> **Harness 兼容性**：**0.5.1** 已针对 **DeepSeek Harness 0.4.0-rc.1**（`@deepseek-ai/cordis@4.3.0`、`@deepseek-ai/schemastery@3.21.0`）完成全量类型检查（含 `tests/`）与离线测试，并声明 `engines.dsh: ">=0.1.0-0 <0.5.0-0"` 覆盖 0.1.0–0.4.x 范围；本系列早期版本已在 **0.2.2-rc.5**、**0.2.0-rc.2**、**0.1.7-rc.2** 与 **0.1.6-alpha.2**（Typert API Gateway）上实机验证。版本对照见[兼容性](#兼容性)。
 
 ## 安装
 
@@ -142,8 +142,10 @@ cp -r node_modules/dsh-plugin-bilibili/skills/* ~/.dsh/skills/
 ## 安全
 
 - cookie 只从显式字面量配置、热读取的 `cookieFile` 或配置的环境变量（`cookieEnv`）读取，绝不进入日志或工具输出。
-- 所有 API 与 CDN 请求均设置 `redirect: 'manual'` 拒绝重定向，cookie 不可能被转发到其他源；仅 `b23.tv` / `bili2233.cn` 分享短链展开会在**不携带任何凭据**的前提下，于官方域名白名单（`b23.tv`、`bili2233.cn`、`*.bilibili.com`）内安全跟踪跳转。
-- cookie 只发送给配置的 API 主机（默认 `api.bilibili.com`）；字幕与图片 CDN 下载不携带 cookie。
+- 所有 API 与 CDN 请求均设置 `redirect: 'manual'` 拒绝重定向，cookie 不可能被转发到其他源；仅 `b23.tv` / `bili2233.cn` 分享短链展开会在**不携带任何凭据**的前提下，于官方域名白名单（`b23.tv`、`bili2233.cn`、`*.bilibili.com`）内安全跟踪跳转，并自动将官方域名内的明文 `http:` 跳转升级为 `https:`。
+- cookie 只会在 HTTPS 或本地回环地址（`localhost` / `127.0.0.0/8` / `::1`）上发送给配置的 API 主机（默认 `api.bilibili.com`），绝不通过非回环明文 HTTP 外泄；字幕与图片 CDN 下载不携带 cookie。
+- 字幕、封面/雪碧图与视频流 URL 均受 HTTPS 与官方媒体 CDN 域名白名单校验（`assertAllowedMediaUrl`，拒绝 IP 字面量、私网/回环主机与内嵌凭据）；API（20 MiB）、图片（16 MiB）与字幕（10 MiB）响应实施流式字节上限，超限时立即取消底层流防 OOM。
+- 外部 `ffmpeg` 子进程采用最小系统环境变量白名单（`buildMinimalSubprocessEnv`），自动剔除 `NODE_OPTIONS` 与 `BILIBILI_SESSDATA` 等敏感凭据。
 - 可选 `stateFile` 仅按 `baseUrl` 隔离持久化非敏感 WBI 密钥与白名单匿名 Cookie（`buvid3` 等），绝不落盘 `SESSDATA` 等登录凭据。
 - 不持久化下载视频与音频（`bilibili_frames` 的 `extract` 模式会流式下载 480P mp4——超 100MB 时自动回退尝试 360P——到临时目录供 ffmpeg 抽帧，实时强制执行 100MB 字节上限，随后在 `finally` 中删除）。
 
@@ -153,7 +155,7 @@ cp -r node_modules/dsh-plugin-bilibili/skills/* ~/.dsh/skills/
 
 ```sh
 npm ci
-npm test          # 65 项，完全离线（HTTP 全部 mock）
+npm test          # 70 项，完全离线（HTTP 全部 mock）
 npm run typecheck # 针对已发布的 DeepSeek Harness 包执行（含 src/ 与 tests/）
 npm run build
 ```
@@ -163,7 +165,7 @@ npm run build
 
 ## 兼容性说明
 
-- **宿主版本门禁（`engines.dsh`）与 npm `peerDependencies`**：DeepSeek Harness 的 `app-boot` 优先按 `includePrerelease: true` 检查 `engines.dsh`（`>=0.1.0-0 <0.5.0-0`），确保 0.1.0–0.4.x 正常加载并在未来 `0.5.0` 破坏性更新时拦截。npm 解析 `peerDependencies` 默认 `includePrerelease: false`，因此本包在 `peerDependencies` 中显式覆盖各已验证预发布版本线至 `<0.5.0-0`（含 `@deepseek-ai/cordis@4.2.2-alpha.x` 与 `@deepseek-ai/schemastery@3.20.2-alpha.x`）。
+- **宿主版本门禁（`engines.dsh`）与 npm `peerDependencies`**：DeepSeek Harness 的 `app-boot` 优先按 `includePrerelease: true` 检查 `engines.dsh`（`>=0.1.0-0 <0.5.0-0`），确保 0.1.0–0.4.x 正常加载并在未来 `0.5.0` 破坏性更新时拦截。npm 解析 `peerDependencies` 默认 `includePrerelease: false`，因此本包在 `peerDependencies` 中显式覆盖各已验证预发布版本线至 `<0.5.0-0`（覆盖 `0.4.0-rc.1`、`@deepseek-ai/cordis@4.3.0` 与 `@deepseek-ai/schemastery@3.21.0`）。
 - **聊天模式工具白名单（DSH `0.3.0-rc.3+`）**：自 DeepSeek Harness `0.3.0-rc.3` 起，内置「聊天模式（Chat mode）」通过工具白名单仅启用 `web_search` 与 `web_fetch`，第三方插件工具（`bilibili_*`）在该模式下不会暴露，请在「标准模式（Standard mode）」或 PTC 模式中使用。
 - **历史备注（`0.0.1-rc.1/rc.2`）**：上游极早期 rc 包曾引用未发布的 `@deepseek-ai/dsh-type-meta`；若旧解析器命中这些版本，请使用 `npm ci` 或在已有 harness 工作区内执行 `dsh plugin add`。
 
@@ -171,6 +173,7 @@ npm run build
 
 | 插件版本 | DeepSeek Harness | 说明 |
 |---|---|---|
+| 0.5.1 | **0.4.0-rc.1**（离线验证）；`engines.dsh`: `0.1.0–0.4.x` | 将 `MessageSourceMap` 模块合并迁移至 `@deepseek-ai/dsh-llm/types` 并升级 `devDependencies`/锁文件至 `@deepseek-ai/*@0.4.0-rc.1`、`cordis@~4.3.0`、`schemastery@~3.21.0`；加固媒体/字幕/视频流 CDN SSRF 白名单（`assertAllowedMediaUrl`）、流式响应字节上限（API 20 MiB / 图片 16 MiB / 字幕 10 MiB）、非回环明文 HTTP 剥离凭据（`isCredentialSafeUrl`）、短链官方域内 `http:` 升级 `https:`、`danmakuCache` 凭据隔离及 `ffmpeg` 最小环境变量白名单（`buildMinimalSubprocessEnv`）（共 70 项单测）。 |
 | 0.5.0 | **0.4.0-alpha.1**（离线验证）；`engines.dsh`: `0.1.0–0.4.x` | 新增全链路登录态隔离有界 LRU 缓存与按 key 并发去重（覆盖 `video`/`playerData`/字幕 CDN/`search`/`danmaku` 真 LRU 及 `b23.tv`/`bili2233.cn` 短链缓存）；零额外请求透出 `/x/player/wbi/v2` `view_points` 章节目录并支持 `bilibili_subtitles` `[startSec, endSec]` 时间过滤；升级 `bilibili_frames` 长视频雪碧图按区间/均匀采样及 480P 超 100MB 回退 360P；`bilibili_search` 文本补印 UP 主 `mid` 并新增可选非敏感 `stateFile` 握手持久化（共 65 项单测）。 |
 | 0.4.8 | **0.4.0-alpha.1**（离线验证）；`engines.dsh`: `0.1.0–0.4.x` | 放宽 `engines.dsh`（`>=0.1.0-0 <0.5.0-0`）与 prerelease `peerDependencies`（覆盖 `0.3.1-0`/`0.4.0-0`、`cordis@4.2.2-alpha.x` 与 `schemastery@3.20.2-alpha.x`）；升级 `devDependencies` 与 `package-lock.json` 至 `@deepseek-ai/*@0.4.0-alpha.1`、`cordis@~4.2.2-alpha.3` 与 `schemastery@~3.20.2-alpha.3`；收紧 `BilibiliErrorCode` 强类型联合（14 项）并补齐运行时自解释错误/风控提示、精简运行期 `SKILL.md` 为跨工具核心策略、补充 DSH `0.3.0-rc.3+` 聊天模式白名单说明并加固防漂移/回归单测（共 60 项单测）。 |
 | 0.4.7 | **0.3.0-alpha.1**（离线验证）；`engines.dsh`: `0.1.0–0.3.x` | 新增 `engines.dsh`（`>=0.1.0-0 <0.4.0-0`）与 `engines.node`、修正 prerelease `peerDependencies`、工具出口贯通 `HarnessError` 与 `[CODE]` 前缀、新增 `BILIBILI_TLS_UNTRUSTED` 诊断、`typecheck` 覆盖 `tests/`、提示词 `order: 2150`、加固 `bilibili_frames` 取消/顺序/路由解析与 HTTP 412 HTML/响应体读异常，升级 `@types/node` 至 24（共 59 项单测）。 |
@@ -187,7 +190,7 @@ npm run build
 | 0.2.0–0.2.1 | 0.1.0 – 0.1.6 | `bilibili_playurl` 与 `bilibili_frames` 在这一段落地。 |
 | 0.1.x | 0.1.0 线 | 只有 `bilibili_search` / `bilibili_video` / `bilibili_subtitles`。 |
 
-typecheck（覆盖 `src/` 与 `tests/`）、build 与全部 65 项离线测试针对 `@deepseek-ai/*@0.4.0-alpha.1` 通过。
+typecheck（覆盖 `src/` 与 `tests/`）、build 与全部 70 项离线测试针对 `@deepseek-ai/*@0.4.0-rc.1` 通过。
 
 ## 许可证
 

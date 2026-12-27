@@ -5,6 +5,26 @@ GitHub Release 正文。因此**第一个 `## ` 小节必须正好等于 `packag
 (例如 `## 0.2.3`),并且这一节要自带完整叙述 —— 正文会一直取到下一个 `## ` 为止；
 这段说明本身不能放在两个版本小节之间,否则会被当作正文一起发出去。
 
+## 0.5.1
+
+(2026-12-27) **适配 DeepSeek Harness `v0.4.0-rc.1`（`MessageSourceMap` 模块合并迁至 `@deepseek-ai/dsh-llm/types`），并全链路加固媒体 CDN SSRF 白名单、流式响应字节上限、HTTPS 凭据约束、短链 HTTPS 升级、`danmakuCache` 凭据隔离及 `ffmpeg` 子进程最小环境变量**。
+
+### DeepSeek Harness `v0.4.0-rc.1` 兼容升级
+
+- **`MessageSourceMap` 模块合并迁移**：按上游 `v0.4.0-alpha.3` / `v0.4.0-rc.1` 升级指南，将 `src/frames.ts` 的模块声明从 `declare module '@deepseek-ai/dsh-llm'` 迁移至 `declare module '@deepseek-ai/dsh-llm/types'`（搭配 `import type {} from '@deepseek-ai/dsh-llm/types'`），避免在 `0.4.0-rc.1` 下遮蔽内置 `MessageSourceMap` 成员；编译产物 `lib/frames.js` 继续保持零顶层静态导入可选 peer。
+- **升级开发依赖与锁文件**：`devDependencies` 与 `package-lock.json` 升级至 `@deepseek-ai/dsh-{tools,system-prompt,attachment,llm}@0.4.0-rc.1`、`@deepseek-ai/cordis@~4.3.0` 与 `@deepseek-ai/schemastery@~3.21.0`；`engines.dsh`（`>=0.1.0-0 <0.5.0-0`）与 `peerDependencies` 均完整覆盖 `0.4.0-rc.1`。
+
+### 传输、媒体与子进程安全加固
+
+- **媒体 CDN SSRF 与协议降级防护**：新增并导出 `assertAllowedMediaUrl` 与 `BILIBILI_ALLOWED_MEDIA_HOST_SUFFIXES`，在字幕、雪碧图/封面图片与 `downloadVideoToFile` 链路统一强制 HTTPS 与官方 B 站媒体域名白名单，拒绝 IP 字面量、私网/回环主机与内嵌凭据。
+- **全链路流式响应体硬字节上限**：为 API（`20 MiB`）、图片（`16 MiB`）与字幕（`10 MiB`）拉取实施先校 `Content-Length` 再实时流式累加的字节上限保护，超限时立即取消底层流防止 OOM。
+- **HTTPS 凭据约束、短链升级与弹幕缓存隔离**：新增并导出 `isCredentialSafeUrl` / `isLoopbackHostname`，仅对 HTTPS 或本地回环地址附带 Cookie，杜绝非回环明文 HTTP 外泄；短链展开自动将官方域名内的 `http:` 跳转升级为 `https:`；`danmakuCache` 补齐按当前凭据指纹隔离。
+- **外部 `ffmpeg` 子进程最小环境变量白名单**：`src/frames.ts` 新增并导出 `buildMinimalSubprocessEnv`，在 `runCommand` 中仅透传 `PATH`/`SYSTEMROOT`/`TEMP` 等必要系统变量，自动剔除 `NODE_OPTIONS` 与 `BILIBILI_SESSDATA` 等敏感凭据。
+
+### 工程、文档与测试
+
+- 更新双语 README 与 `RELEASE.md`；离线单测扩充至 70 项（新增媒体白名单与 SSRF、三类流式字节上限与流取消、非回环明文 HTTP 剥离 Cookie、短链 HTTPS 升级与弹幕缓存凭据隔离、`buildMinimalSubprocessEnv` 实测子进程隔离及 `dsh-llm/types` 防回退校验），`npm run typecheck`、`npm run build`、`npm test`、`npm audit`（0 漏洞）全部通过。
+
 ## 0.5.0
 
 (2026-12-25) **全链路登录态隔离短期缓存与并发去重、零成本透出视频章节 `view_points`、字幕时间段过滤、长视频雪碧图区间/均匀采样与 360P 降级、短链缓存、搜索补印 `mid` 及可选非敏感握手持久化**。

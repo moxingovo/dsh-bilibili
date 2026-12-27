@@ -127,8 +127,15 @@ export async function resolveBvidInput(input: string, signal?: AbortSignal, user
     } catch (cause: unknown) {
       throw new BilibiliError('short link returned an invalid redirect location: ' + location, 'BILIBILI_BAD_RESPONSE', { cause })
     }
-    if ((nextUrl.protocol !== 'https:' && nextUrl.protocol !== 'http:') || !isAllowedRedirectHost(nextUrl.hostname)) {
+    if (!isAllowedRedirectHost(nextUrl.hostname)) {
       throw new BilibiliError('short link redirected outside bilibili domain (' + nextUrl.hostname + ')', 'BILIBILI_REDIRECT_REFUSED')
+    }
+    if (nextUrl.protocol === 'http:') {
+      // 规范升级官方 B 站域名内的明文 http 重定向至 https，杜绝后续跳转走明文传输
+      nextUrl.protocol = 'https:'
+      if (nextUrl.port === '80') nextUrl.port = ''
+    } else if (nextUrl.protocol !== 'https:') {
+      throw new BilibiliError('short link redirected to disallowed protocol (' + nextUrl.protocol + ')', 'BILIBILI_REDIRECT_REFUSED')
     }
     url = nextUrl.toString()
   }

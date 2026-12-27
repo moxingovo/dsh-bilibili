@@ -20,7 +20,7 @@ frame images only — it never stores or re-uploads videos.
 
 > Unofficial community plugin — not affiliated with DeepSeek or Bilibili.
 >
-> **Harness compatibility**: **0.5.0** is typechecked (including `tests/`) and offline-tested against **DeepSeek Harness 0.4.0-alpha.1** (`@deepseek-ai/cordis@4.2.2-alpha.3`, `@deepseek-ai/schemastery@3.20.2-alpha.3`), declaring `engines.dsh: ">=0.1.0-0 <0.5.0-0"` for the 0.1.0–0.4.x range. Earlier releases in this line were live-verified on **0.2.2-rc.5**, **0.2.0-rc.2**, **0.1.7-rc.2**, and **0.1.6-alpha.2** (Typert API Gateway). Version map in [Compatibility](#compatibility).
+> **Harness compatibility**: **0.5.1** is typechecked (including `tests/`) and offline-tested against **DeepSeek Harness 0.4.0-rc.1** (`@deepseek-ai/cordis@4.3.0`, `@deepseek-ai/schemastery@3.21.0`), declaring `engines.dsh: ">=0.1.0-0 <0.5.0-0"` for the 0.1.0–0.4.x range. Earlier releases in this line were live-verified on **0.2.2-rc.5**, **0.2.0-rc.2**, **0.1.7-rc.2**, and **0.1.6-alpha.2** (Typert API Gateway). Version map in [Compatibility](#compatibility).
 
 ## Install
 
@@ -146,10 +146,11 @@ Either way the agent consults the matching skill before calling the tools.
   configured environment variable (`cookieEnv`); it never enters logs or tool output.
 - Every API and CDN request uses `redirect: 'manual'` and refuses redirects, so cookies can never be
   forwarded to another origin. Only `b23.tv` / `bili2233.cn` share-link expansion follows redirects —
-  strictly without credentials and restricted to an official domain allowlist (`b23.tv`, `bili2233.cn`,
-  `*.bilibili.com`).
-- The cookie is sent only to the configured API host (`api.bilibili.com` by default); subtitle and image
-  CDN downloads carry no cookie.
+  strictly without credentials, restricted to an official domain allowlist (`b23.tv`, `bili2233.cn`,
+  `*.bilibili.com`), and automatically upgrading plain `http:` hops on official domains to `https:`.
+- The cookie is sent only to the configured API host (`api.bilibili.com` by default) over HTTPS or local loopback (`localhost` / `127.0.0.0/8` / `::1`) — never over non-loopback plain HTTP, and subtitle/image CDN downloads carry no cookie.
+- Subtitle, image, sprite, and video stream URLs are validated with an HTTPS + official Bilibili media CDN allowlist (`assertAllowedMediaUrl`, rejecting IP literals, private hosts, and embedded userinfo), and all API (20 MiB), image (16 MiB), and subtitle (10 MiB) responses enforce streaming byte ceilings with immediate body cancellation.
+- External `ffmpeg` subprocesses run with a minimal OS/PATH environment whitelist (`buildMinimalSubprocessEnv`), stripping `NODE_OPTIONS` and credentials such as `BILIBILI_SESSDATA`.
 - Optional `stateFile` persistence stores only non-sensitive WBI signing keys and allowlisted anonymous cookies (`buvid3`, etc.), isolated by `baseUrl`; login credentials (`SESSDATA`) are never persisted to disk.
 - No persistent video or audio download (`bilibili_frames`' `extract` mode streams a compact 480P mp4 — falling back once to 360P if 480P exceeds the strict 100 MB ceiling — to a temp directory for ffmpeg, then deletes it in `finally`).
 
@@ -159,7 +160,7 @@ Node 24 or newer (DSH 0.3.0+ requires Node `^24.22.3 || >=26.13.1`):
 
 ```sh
 npm ci
-npm test          # 65 tests, fully offline (mocked HTTP)
+npm test          # 70 tests, fully offline (mocked HTTP)
 npm run typecheck # runs against the published DeepSeek Harness packages (src/ + tests/)
 npm run build
 ```
@@ -169,7 +170,7 @@ The repo pins its dependency tree in `package-lock.json`, and CI runs exactly th
 
 ## Compatibility notes
 
-- **Host compatibility gate (`engines.dsh`) vs npm `peerDependencies`**: DeepSeek Harness `app-boot` checks `engines.dsh` (`>=0.1.0-0 <0.5.0-0`) with `includePrerelease: true` so the 0.1.0–0.4.x line loads cleanly while future `0.5.0` breaking releases are gated. Because npm evaluates `peerDependencies` with `includePrerelease: false`, the package enumerates the verified prerelease version lines up to `<0.5.0-0` (including `@deepseek-ai/cordis@4.2.2-alpha.x` and `@deepseek-ai/schemastery@3.20.2-alpha.x`) to avoid false peer conflicts.
+- **Host compatibility gate (`engines.dsh`) vs npm `peerDependencies`**: DeepSeek Harness `app-boot` checks `engines.dsh` (`>=0.1.0-0 <0.5.0-0`) with `includePrerelease: true` so the 0.1.0–0.4.x line loads cleanly while future `0.5.0` breaking releases are gated. Because npm evaluates `peerDependencies` with `includePrerelease: false`, the package enumerates the verified prerelease version lines up to `<0.5.0-0` (covering `0.4.0-rc.1`, `@deepseek-ai/cordis@4.3.0`, and `@deepseek-ai/schemastery@3.21.0`) to avoid false peer conflicts.
 - **Chat mode tool allowlist (DSH `0.3.0-rc.3+`)**: Starting in DeepSeek Harness `0.3.0-rc.3`, the built-in **Chat mode** restricts available tools to `web_search` and `web_fetch` via an allowlist; third-party plugin tools (`bilibili_*`) are intentionally hidden in Chat mode and remain available in **Standard mode** (and PTC mode).
 - **Historical note (`0.0.1-rc.1/rc.2`)**: Early upstream rc packages referenced an unpublished `@deepseek-ai/dsh-type-meta`; use `npm ci` with `package-lock.json` or `dsh plugin add` inside an existing harness workspace if an older resolver picks those versions.
 
@@ -177,6 +178,7 @@ The repo pins its dependency tree in `package-lock.json`, and CI runs exactly th
 
 | Plugin | DeepSeek Harness | Notes |
 |---|---|---|
+| 0.5.1 | **0.4.0-rc.1** (offline verified); `engines.dsh`: `0.1.0–0.4.x` | Migrated `MessageSourceMap` augmentation to `@deepseek-ai/dsh-llm/types` and upgraded `devDependencies`/lockfile to `@deepseek-ai/*@0.4.0-rc.1`, `cordis@~4.3.0`, and `schemastery@~3.21.0`; hardened media/subtitle/stream CDN SSRF allowlist (`assertAllowedMediaUrl`), streaming response byte ceilings (API 20 MiB / image 16 MiB / subtitle 10 MiB), HTTPS-only credential forwarding (`isCredentialSafeUrl`), short-link `http:`→`https:` upgrade, auth-isolated `danmakuCache`, and minimal `ffmpeg` subprocess env (`buildMinimalSubprocessEnv`) (70 tests). |
 | 0.5.0 | **0.4.0-alpha.1** (offline verified); `engines.dsh`: `0.1.0–0.4.x` | Added auth-isolated bounded LRU caches + per-key Promise coalescing across `video`/`playerData`/subtitle cues/`search`/`danmaku` and short-link cache (`b23.tv`/`bili2233.cn`); surfaced `/x/player/wbi/v2` `view_points` chapters and `[startSec, endSec]` filtering in `bilibili_subtitles`; upgraded `bilibili_frames` with interval/even long-video sprite sampling and 480P→360P 100 MB fallback; added uploader `mid` to `bilibili_search` text output and optional non-sensitive `stateFile` handshake persistence (65 tests). |
 | 0.4.8 | **0.4.0-alpha.1** (offline verified); `engines.dsh`: `0.1.0–0.4.x` | Raised `engines.dsh` (`>=0.1.0-0 <0.5.0-0`) and prerelease `peerDependencies` (`>=0.3.1-0`, `>=0.4.0-0`, `cordis >=4.2.2-alpha.0`, `schemastery >=3.20.2-alpha.0`); upgraded `devDependencies` & `package-lock.json` to `@deepseek-ai/*@0.4.0-alpha.1` + `cordis@~4.2.2-alpha.3` + `schemastery@~3.20.2-alpha.3`; tightened `BilibiliErrorCode` union (14 codes) with self-explanatory runtime hints, trimmed runtime `SKILL.md` to concise cross-tool strategy, documented DSH `0.3.0-rc.3+` Chat mode allowlist, and expanded drift/regression tests (60 tests). |
 | 0.4.7 | **0.3.0-alpha.1** (offline verified); `engines.dsh`: `0.1.0–0.3.x` | Added `engines.dsh` (`>=0.1.0-0 <0.4.0-0`) & `engines.node`, precise prerelease `peerDependencies`, `HarnessError` + `[CODE]` error propagation, `BILIBILI_TLS_UNTRUSTED` diagnostic, `tsconfig.typecheck.json` covering `tests/`, `order: 2150`, `bilibili_frames` cancellation/check-order/route-fallback hardening, HTTP 412 HTML & body-read hardening, and `@types/node` 24 (59 tests). |
@@ -193,7 +195,7 @@ The repo pins its dependency tree in `package-lock.json`, and CI runs exactly th
 | 0.2.0–0.2.1 | 0.1.0 – 0.1.6 | `bilibili_playurl` and `bilibili_frames` landed here. |
 | 0.1.x | 0.1.0 line | `bilibili_search` / `bilibili_video` / `bilibili_subtitles` only. |
 
-Typecheck (covering `src/` and `tests/`), build, and all 65 offline tests pass against `@deepseek-ai/*@0.4.0-alpha.1`.
+Typecheck (covering `src/` and `tests/`), build, and all 70 offline tests pass against `@deepseek-ai/*@0.4.0-rc.1`.
 
 ## License
 

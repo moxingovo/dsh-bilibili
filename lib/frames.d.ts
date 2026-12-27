@@ -19,8 +19,9 @@
  */
 import type { Context } from '@deepseek-ai/cordis';
 import type { ImageMediaType } from '@deepseek-ai/dsh-attachment';
+import type { MediaUrlCheckOptions } from './http.ts';
 import type { BilibiliProviderLike } from './types.ts';
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
     interface MessageSourceMap {
         /** Real video frames a `bilibili_frames` call attached to its own turn. */
         'bilibili-frames': {
@@ -102,6 +103,11 @@ export declare function parseFramesArgs(args: {
 /** Map a raw image URL (stripping query/hash) to a declared media type by extension; jpeg fallback. */
 export declare function imageMediaTypeOf(url: string): ImageMediaType;
 /**
+ * Construct a minimal environment for external subprocesses (ffmpeg), keeping
+ * only essential OS/path variables and stripping NODE_OPTIONS and credentials.
+ */
+export declare function buildMinimalSubprocessEnv(sourceEnv?: Readonly<Record<string, string | undefined>>): NodeJS.ProcessEnv;
+/**
  * Run one command to completion while bounding buffered output and preserving
  * AbortSignal cancellation semantics (cancelled invocations propagate their
  * abort reason rather than turning into `BILIBILI_FRAMES_UNAVAILABLE`).
@@ -112,7 +118,7 @@ export declare function runCommand(command: string, args: readonly string[], sig
  * enforced live byte ceiling so missing/zero API `size` metadata can never
  * bypass the 100 MB guard or double memory usage.
  */
-export declare function downloadVideoToFile(url: string, destPath: string, maxBytes: number, timeoutMs: number, signal?: AbortSignal, userAgent?: string): Promise<number>;
+export declare function downloadVideoToFile(url: string, destPath: string, maxBytes: number, timeoutMs: number, signal?: AbortSignal, userAgent?: string, mediaUrlOptions?: MediaUrlCheckOptions): Promise<number>;
 /**
  * Pick at most `maxSprites` sprite sheet indices for `auto` mode:
  * - when `[startSec, endSec]` is given and timestamps are available, select sheets intersecting the window;

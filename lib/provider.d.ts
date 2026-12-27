@@ -11,7 +11,8 @@
 import type { BilibiliCommentRepliesResult, BilibiliCommentsResult, BilibiliDanmakuResult, BilibiliPlayUrlResult, BilibiliPlayerInfo, BilibiliSearchRequest, BilibiliSearchResult, BilibiliSubtitlesResult, BilibiliVideoDetail } from './types.ts';
 export { BILIBILI_ERROR_CODES, BilibiliError } from './types.ts';
 export type { BilibiliErrorCode } from './types.ts';
-export { BILIBILI_BROWSER_HEADERS, BILIBILI_DEFAULT_USER_AGENT, CoalescedTask, KeyedCoalescedTasks, TLS_INTERCEPTION_CODES, TtlLruCache, browserHeaders, buildApiUrl, requestFailure, safeSlice, } from './http.ts';
+export { BILIBILI_ALLOWED_MEDIA_HOST_SUFFIXES, BILIBILI_API_RESPONSE_MAX_BYTES, BILIBILI_BROWSER_HEADERS, BILIBILI_DEFAULT_USER_AGENT, BILIBILI_IMAGE_MAX_BYTES, BILIBILI_SUBTITLE_MAX_BYTES, CoalescedTask, KeyedCoalescedTasks, TLS_INTERCEPTION_CODES, TtlLruCache, assertAllowedMediaUrl, browserHeaders, buildApiUrl, isCredentialSafeUrl, isLoopbackHostname, requestFailure, safeSlice, } from './http.ts';
+export type { MediaUrlCheckOptions } from './http.ts';
 export { decodeXmlEntities, mapComment, mapCommentRepliesData, mapCommentReply, mapCommentsData, mapPlayUrlData, mapSearchData, mapVideoData, mapVideoshotData, parseDanmakuSegment, parseDanmakuXml, parseSubtitleCues, parseViewPoints, previewPicOf, selectSubtitleTrack, subtitleTracks, } from './parsers.ts';
 /** Provider registry id for the official API implementation. */
 export declare const BILIBILI_PROVIDER_ID = "bilibili-official";
@@ -71,6 +72,10 @@ export interface BilibiliOfficialProviderOptions {
     subtitleLanguage?: string;
     /** Epoch-milliseconds clock, injected for deterministic key-ttl tests. */
     now?: () => number;
+    /** Explicit test-only switch allowing non-allowlisted HTTP(S) media/subtitle hosts. */
+    allowUntrustedMediaHosts?: boolean;
+    /** Optional additional trusted media/CDN domain suffixes. */
+    allowedMediaHosts?: readonly string[];
 }
 /**
  * The official provider. One instance per plugin; WBI keys, anonymous cookies,
@@ -127,7 +132,7 @@ export declare class BilibiliOfficialProvider {
         readonly bvid: string;
         readonly cid: number;
     }, signal?: AbortSignal): Promise<BilibiliPlayerInfo>;
-    /** Fetch raw bytes from an image CDN (sprite/cover); no cookie leaves the API host. */
+    /** Fetch raw bytes from an image CDN (sprite/cover); enforces media URL allowlist and 16 MiB byte limit. */
     fetchBytes(url: string, signal?: AbortSignal): Promise<Uint8Array>;
     /** WBI-signed player metadata for one video page (used for subtitle tracks and view points). */
     private playerData;
@@ -172,7 +177,7 @@ export declare class BilibiliOfficialProvider {
     }, signal?: AbortSignal): Promise<BilibiliCommentRepliesResult>;
     /** Resolve the numeric aid from either an explicit oid or a bvid. */
     private resolveAid;
-    /** Fetch one text body (danmaku XML) from the API host, preserving cookies. */
+    /** Fetch one text body (danmaku XML) from the API host, preserving cookies on HTTPS/loopback only. */
     private fetchText;
     /** Sign parameters with WBI keys and automatically refresh keys once on -352 risk-control rejection. */
     private requestWbiJson;
@@ -189,6 +194,7 @@ export declare class BilibiliOfficialProvider {
     /**
      * Fetch one subtitle track JSON cue file from its CDN host. Deliberately
      * sends no cookie: the API credential is scoped to the API host only.
+     * Enforces media URL allowlist and a 10 MiB streaming byte ceiling.
      */
     private fetchSubtitleCues;
     /**
@@ -204,6 +210,9 @@ export declare class BilibiliOfficialProvider {
     private ensurePersistedStateLoaded;
     /** Enqueue an atomic, non-blocking write of non-sensitive handshake state (never persists user SESSDATA). */
     private schedulePersistState;
+    private mediaUrlOptions;
+    /** Return the resolved user cookie only when the configured baseUrl permits sending credentials. */
+    private resolveEffectiveUserCookie;
     /** Hash the active user credential for cache-key isolation without storing plaintext secrets. */
     private authFingerprint;
     /**

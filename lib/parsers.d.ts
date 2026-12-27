@@ -3,6 +3,7 @@
  * minimal Protobuf wire parsing for Bilibili API payloads. Zero network or
  * filesystem I/O lives in this module.
  */
+import type { MediaUrlCheckOptions } from './http.ts';
 import type { BilibiliComment, BilibiliCommentRepliesResult, BilibiliCommentReply, BilibiliCommentsResult, BilibiliDanmakuEntry, BilibiliPlayUrlResult, BilibiliPlayerInfo, BilibiliSearchResult, BilibiliSubtitleCue, BilibiliSubtitleTrack, BilibiliVideoDetail, BilibiliViewPoint } from './types.ts';
 import { BilibiliError } from './types.ts';
 /** The code/message envelope every bilibili API response carries. */
@@ -35,9 +36,9 @@ export declare function mapVideoData(data: unknown, bvid: string): BilibiliVideo
 /** Map a playurl payload into the normalized direct-URL result. */
 export declare function mapPlayUrlData(data: unknown, bvid: string, cid: number): BilibiliPlayUrlResult;
 /** Map `/x/player/videoshot` payload into sprite URLs, grid dimensions, and frame timestamps. */
-export declare function mapVideoshotData(data: unknown): BilibiliPlayerInfo;
+export declare function mapVideoshotData(data: unknown, mediaOptions?: MediaUrlCheckOptions): BilibiliPlayerInfo;
 /** Extract the first preview sprite URL from a videoshot or legacy player payload; undefined when absent. */
-export declare function previewPicOf(data: unknown): string | undefined;
+export declare function previewPicOf(data: unknown, mediaOptions?: MediaUrlCheckOptions): string | undefined;
 /**
  * Extract uploader-marked chapters / view points from `/x/player/wbi/v2` data.
  * Returns an empty array when absent or malformed so subtitle retrieval never fails on it.
@@ -45,11 +46,12 @@ export declare function previewPicOf(data: unknown): string | undefined;
 export declare function parseViewPoints(data: unknown): readonly BilibiliViewPoint[];
 /**
  * Extract the track list from a player endpoint data payload.
+ * Untrusted or non-HTTPS subtitle URLs are filtered out via `assertAllowedMediaUrl`.
  * @param data - the envelope data payload.
  * @returns the available tracks.
  * @throws BilibiliError BILIBILI_SUBTITLES_UNAVAILABLE for a missing or empty list.
  */
-export declare function subtitleTracks(data: unknown): BilibiliSubtitleTrack[];
+export declare function subtitleTracks(data: unknown, mediaOptions?: MediaUrlCheckOptions): BilibiliSubtitleTrack[];
 /**
  * Select one track: an exact language match wins; otherwise the first.
  * @param tracks - the available tracks.

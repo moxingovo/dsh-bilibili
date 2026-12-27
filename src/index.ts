@@ -15,9 +15,9 @@ import { applyBilibiliSearchTool, applyBilibiliVideoTool, applyBilibiliSubtitleT
 import { applyBilibiliFramesTool } from './frames.ts'
 import { applyBilibiliDanmakuTool, applyBilibiliCommentsTool, BILIBILI_DANMAKU_MAX_CHARS, BILIBILI_COMMENTS_MAX_CHARS } from './social.ts'
 
-export { BilibiliOfficialProvider, BILIBILI_BROWSER_HEADERS, BILIBILI_COOKIE_BOOTSTRAP_URL, BILIBILI_DANMAKU_CACHE_TTL_MS, BILIBILI_DANMAKU_CONCURRENCY, BILIBILI_DANMAKU_MAX_SEGMENTS, BILIBILI_DEFAULT_BASE_URL, BILIBILI_DEFAULT_REQUEST_TIMEOUT_MS, BILIBILI_DEFAULT_SUBTITLE_LANGUAGE, BILIBILI_DEFAULT_USER_AGENT, BILIBILI_PLAYER_CACHE_TTL_MS, BILIBILI_PROVIDER_ID, BILIBILI_SEARCH_CACHE_TTL_MS, BILIBILI_SEARCH_MAX_PAGE_SIZE, BILIBILI_VIDEO_CACHE_TTL_MS, BILIBILI_WBI_KEY_TTL_MS, KeyedCoalescedTasks, TLS_INTERCEPTION_CODES, TtlLruCache, browserHeaders, buildApiUrl, mapSearchData, mapVideoData, mapVideoshotData, parseSubtitleCues, parseViewPoints, previewPicOf, requestFailure, selectSubtitleTrack, subtitleTracks } from './provider.ts'
+export { BilibiliOfficialProvider, BILIBILI_ALLOWED_MEDIA_HOST_SUFFIXES, BILIBILI_API_RESPONSE_MAX_BYTES, BILIBILI_BROWSER_HEADERS, BILIBILI_COOKIE_BOOTSTRAP_URL, BILIBILI_DANMAKU_CACHE_TTL_MS, BILIBILI_DANMAKU_CONCURRENCY, BILIBILI_DANMAKU_MAX_SEGMENTS, BILIBILI_DEFAULT_BASE_URL, BILIBILI_DEFAULT_REQUEST_TIMEOUT_MS, BILIBILI_DEFAULT_SUBTITLE_LANGUAGE, BILIBILI_DEFAULT_USER_AGENT, BILIBILI_IMAGE_MAX_BYTES, BILIBILI_PLAYER_CACHE_TTL_MS, BILIBILI_PROVIDER_ID, BILIBILI_SEARCH_CACHE_TTL_MS, BILIBILI_SEARCH_MAX_PAGE_SIZE, BILIBILI_SUBTITLE_MAX_BYTES, BILIBILI_VIDEO_CACHE_TTL_MS, BILIBILI_WBI_KEY_TTL_MS, KeyedCoalescedTasks, TLS_INTERCEPTION_CODES, TtlLruCache, assertAllowedMediaUrl, browserHeaders, buildApiUrl, isCredentialSafeUrl, isLoopbackHostname, mapSearchData, mapVideoData, mapVideoshotData, parseSubtitleCues, parseViewPoints, previewPicOf, requestFailure, selectSubtitleTrack, subtitleTracks } from './provider.ts'
 export { avToBv, clearShortLinkCache, extractBvid, resolveBvidInput } from './links.ts'
-export type { BilibiliOfficialProviderOptions } from './provider.ts'
+export type { BilibiliOfficialProviderOptions, MediaUrlCheckOptions } from './provider.ts'
 export { BILIBILI_ERROR_CODES, BilibiliError } from './types.ts'
 export type {
   BilibiliComment,
@@ -76,6 +76,7 @@ export {
   DEFAULT_FFMPEG_ENV,
   FRAME_MODES,
   applyBilibiliFramesTool,
+  buildMinimalSubprocessEnv,
   downloadVideoToFile,
   imageMediaTypeOf,
   parseFramesArgs,

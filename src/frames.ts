@@ -25,16 +25,18 @@ import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { AttachmentId, ImageAttachmentLimits, ImageAttachmentRef, ImageMediaType, SaveImageAttachment } from '@deepseek-ai/dsh-attachment'
 import type { ContentBlock, LlmRuntime } from '@deepseek-ai/dsh-llm'
+import type {} from '@deepseek-ai/dsh-llm/types'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { GenericCallView, ToolExecution, ToolResult } from '@deepseek-ai/dsh-tools'
 import { resolveBvidInput } from './links.ts'
-import { BILIBILI_DEFAULT_USER_AGENT, browserHeaders, cancelBody, requestFailure } from './http.ts'
+import { BILIBILI_DEFAULT_USER_AGENT, assertAllowedMediaUrl, browserHeaders, cancelBody, requestFailure } from './http.ts'
+import type { MediaUrlCheckOptions } from './http.ts'
 import { BILIBILI_DEFAULT_REQUEST_TIMEOUT_MS } from './provider.ts'
 import { BVID_PATTERN, rethrowBilibiliToolError } from './tools.ts'
 import { BilibiliError } from './types.ts'
 import type { BilibiliProviderLike } from './types.ts'
 
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     /** Real video frames a `bilibili_frames` call attached to its own turn. */
     'bilibili-frames': { kind: 'bilibili-frames' }
@@ -177,7 +179,7 @@ interface RouteCandidate {
   readonly model?: string
 }
 
-/** Resolve the active (provider, model) route across DSH 0.1.x–0.3.x agent/session shapes. */
+/** Resolve the active (provider, model) route across DSH 0.1.x–0.4.x agent/session shapes. */
 function resolveActiveRoute(exec: ToolExecution): RouteCandidate {
   const session = exec.agent?.session as {
     requestHeader?: () => { config?: RouteCandidate } | undefined
@@ -222,6 +224,37 @@ async function assertImageCapableRoute(ctx: Context, exec: ToolExecution): Promi
 const MAX_COMMAND_OUTPUT_CHARS = 8192
 const FFMPEG_PROBE_TIMEOUT_MS = 10_000
 
+const MINIMAL_SUBPROCESS_ENV_KEYS: ReadonlySet<string> = new Set([
+  'PATH',
+  'SYSTEMROOT',
+  'WINDIR',
+  'TEMP',
+  'TMP',
+  'COMSPEC',
+  'PATHEXT',
+  'HOME',
+  'TMPDIR',
+  'LANG',
+  'LC_ALL',
+])
+
+/**
+ * Construct a minimal environment for external subprocesses (ffmpeg), keeping
+ * only essential OS/path variables and stripping NODE_OPTIONS and credentials.
+ */
+export function buildMinimalSubprocessEnv(
+  sourceEnv: Readonly<Record<string, string | undefined>> = process.env,
+): NodeJS.ProcessEnv {
+  const minimal: NodeJS.ProcessEnv = {}
+  for (const [key, value] of Object.entries(sourceEnv)) {
+    if (value === undefined) continue
+    if (MINIMAL_SUBPROCESS_ENV_KEYS.has(key.toUpperCase())) {
+      minimal[key] = value
+    }
+  }
+  return minimal
+}
+
 function abortErrorOf(signal: AbortSignal): unknown {
   return signal.reason ?? Object.assign(new Error('command aborted'), { name: 'AbortError' })
 }
@@ -241,7 +274,11 @@ export function runCommand(command: string, args: readonly string[], signal?: Ab
     return Promise.reject(abortErrorOf(signal))
   }
   return new Promise((resolve, reject) => {
-    const child = spawn(command, [...args], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(command, [...args], {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: buildMinimalSubprocessEnv(),
+    })
     let stdout = ''
     let stderr = ''
     child.stdout.on('data', (chunk: Buffer) => { stdout = appendBounded(stdout, chunk.toString()) })
@@ -296,21 +333,23 @@ export async function downloadVideoToFile(
   timeoutMs: number,
   signal?: AbortSignal,
   userAgent?: string,
+  mediaUrlOptions?: MediaUrlCheckOptions,
 ): Promise<number> {
+  const checkedUrl = assertAllowedMediaUrl(url, mediaUrlOptions).toString()
   const effectiveUa = userAgent !== undefined && userAgent.trim().length > 0 ? userAgent.trim() : BILIBILI_DEFAULT_USER_AGENT
   const signals: AbortSignal[] = []
   if (signal !== undefined) signals.push(signal)
   signals.push(AbortSignal.timeout(Math.max(timeoutMs, BILIBILI_DEFAULT_REQUEST_TIMEOUT_MS)))
   let response: Response
   try {
-    response = await fetch(url, {
+    response = await fetch(checkedUrl, {
       signal: AbortSignal.any(signals),
       redirect: 'manual',
       headers: browserHeaders(effectiveUa),
     })
   } catch (cause: unknown) {
     if (signal?.aborted === true) throw cause
-    throw requestFailure(cause, url, 'bilibili video download failed')
+    throw requestFailure(cause, checkedUrl, 'bilibili video download failed')
   }
   if (response.status >= 300 && response.status < 400) {
     cancelBody(response)

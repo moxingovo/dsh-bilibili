@@ -4,6 +4,8 @@
  * filesystem I/O lives in this module.
  */
 
+import { assertAllowedMediaUrl } from './http.ts'
+import type { MediaUrlCheckOptions } from './http.ts'
 import type {
   BilibiliComment,
   BilibiliCommentRepliesResult,
@@ -138,18 +140,20 @@ export function mapPlayUrlData(data: unknown, bvid: string, cid: number): Bilibi
 }
 
 /** Map `/x/player/videoshot` payload into sprite URLs, grid dimensions, and frame timestamps. */
-export function mapVideoshotData(data: unknown): BilibiliPlayerInfo {
+export function mapVideoshotData(data: unknown, mediaOptions?: MediaUrlCheckOptions): BilibiliPlayerInfo {
   const record = asRecord(data)
   const rawImages = Array.isArray(record.image) ? record.image : []
   const spriteUrls: string[] = []
   for (const item of rawImages) {
     const raw = nonEmptyString(item)
     if (raw === undefined) continue
-    spriteUrls.push(raw.startsWith('//') ? 'https:' + raw : raw)
+    const safeUrl = allowedMediaUrlOf(raw, mediaOptions)
+    if (safeUrl !== undefined) spriteUrls.push(safeUrl)
   }
   const legacyPic = nonEmptyString(record.preview_pic)
   if (spriteUrls.length === 0 && legacyPic !== undefined) {
-    spriteUrls.push(legacyPic.startsWith('//') ? 'https:' + legacyPic : legacyPic)
+    const safeLegacy = allowedMediaUrlOf(legacyPic, mediaOptions)
+    if (safeLegacy !== undefined) spriteUrls.push(safeLegacy)
   }
   const firstPic = spriteUrls[0]
   if (firstPic === undefined) return {}
@@ -171,8 +175,8 @@ export function mapVideoshotData(data: unknown): BilibiliPlayerInfo {
 }
 
 /** Extract the first preview sprite URL from a videoshot or legacy player payload; undefined when absent. */
-export function previewPicOf(data: unknown): string | undefined {
-  return mapVideoshotData(data).previewPic
+export function previewPicOf(data: unknown, mediaOptions?: MediaUrlCheckOptions): string | undefined {
+  return mapVideoshotData(data, mediaOptions).previewPic
 }
 
 /**
@@ -204,20 +208,23 @@ export function parseViewPoints(data: unknown): readonly BilibiliViewPoint[] {
 
 /**
  * Extract the track list from a player endpoint data payload.
+ * Untrusted or non-HTTPS subtitle URLs are filtered out via `assertAllowedMediaUrl`.
  * @param data - the envelope data payload.
  * @returns the available tracks.
  * @throws BilibiliError BILIBILI_SUBTITLES_UNAVAILABLE for a missing or empty list.
  */
-export function subtitleTracks(data: unknown): BilibiliSubtitleTrack[] {
+export function subtitleTracks(data: unknown, mediaOptions?: MediaUrlCheckOptions): BilibiliSubtitleTrack[] {
   const record = asRecord(data)
   const subtitle = asRecord(record.subtitle)
   const rows = asRecordArray(subtitle.subtitles)
   const tracks: BilibiliSubtitleTrack[] = []
   for (const row of rows) {
     const language = nonEmptyString(row.lan)
-    const url = nonEmptyString(row.subtitle_url)
-    if (language === undefined || url === undefined) continue
-    tracks.push({ language, languageDoc: nonEmptyString(row.lan_doc) ?? '', url })
+    const rawUrl = nonEmptyString(row.subtitle_url)
+    if (language === undefined || rawUrl === undefined) continue
+    const safeUrl = allowedMediaUrlOf(rawUrl, mediaOptions)
+    if (safeUrl === undefined) continue
+    tracks.push({ language, languageDoc: nonEmptyString(row.lan_doc) ?? '', url: safeUrl })
   }
   if (tracks.length === 0) {
     throw new BilibiliError(
@@ -370,6 +377,15 @@ function urlOf(value: unknown): string {
     return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? text : ''
   } catch {
     return ''
+  }
+}
+
+/** Validate a media/CDN URL through `assertAllowedMediaUrl`, returning undefined when rejected. */
+function allowedMediaUrlOf(rawUrl: string, mediaOptions?: MediaUrlCheckOptions): string | undefined {
+  try {
+    return assertAllowedMediaUrl(rawUrl, mediaOptions).toString()
+  } catch {
+    return undefined
   }
 }
 

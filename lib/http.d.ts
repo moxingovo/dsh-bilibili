@@ -13,6 +13,10 @@ export declare const BILIBILI_SUBTITLE_MAX_BYTES: number;
 export declare const BILIBILI_API_RESPONSE_MAX_BYTES: number;
 /** Official Bilibili media/CDN domain suffixes permitted for image, subtitle, and stream fetches. */
 export declare const BILIBILI_ALLOWED_MEDIA_HOST_SUFFIXES: readonly string[];
+/** Overseas Bilibili Akamai mirror node pattern (avoids trusting arbitrary multi-tenant *.akamaized.net hosts). */
+export declare const BILIBILI_ALLOWED_AKAMAI_HOST_PATTERN: RegExp;
+/** Expand a leading `~`, `~/`, or `~\` path prefix to the current user's home directory. */
+export declare function expandHomePath(filePath: string): string;
 /** Options controlling media/CDN URL validation (explicit test switch for local mock servers). */
 export interface MediaUrlCheckOptions {
     /** Explicit test-only switch allowing non-allowlisted HTTP(S) hosts (never enables non-HTTP schemes). */
@@ -56,9 +60,15 @@ export declare function cancelBody(response: Response): void;
 export declare function isLoopbackHostname(hostname: string): boolean;
 /**
  * Only attach credentials (Cookie / Authorization) to HTTPS URLs, or explicit
- * local loopback URLs used by local test/proxy servers.
+ * local HTTP loopback URLs used by local test/proxy servers.
  */
 export declare function isCredentialSafeUrl(url: URL): boolean;
+/**
+ * Normalize and validate one custom `allowedMediaHosts` domain suffix:
+ * strips optional leading `*.` / `.` and trailing `.`, and rejects single-label
+ * TLDs (e.g. `com`), wildcards in the middle, IP literals, and private hosts.
+ */
+export declare function normalizeAllowedMediaHost(rawSuffix: string): string | undefined;
 /**
  * Validate a Bilibili media/subtitle/stream URL against SSRF and protocol downgrade:
  * - Normalizes protocol-relative `//...` to `https://...`;

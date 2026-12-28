@@ -5,28 +5,32 @@
  * official Bilibili domains.
  */
 
-import { BILIBILI_DEFAULT_USER_AGENT, TtlLruCache, browserHeaders, cancelBody, requestFailure } from './http.ts'
+import { BILIBILI_DEFAULT_USER_AGENT, KeyedCoalescedTasks, TtlLruCache, browserHeaders, cancelBody, requestFailure } from './http.ts'
 import { BilibiliError } from './types.ts'
 
 /** In-memory short-link resolution cache TTL (1 hour). */
 const SHORT_LINK_CACHE_TTL_MS = 60 * 60 * 1000
 const SHORT_LINK_CACHE_MAX_ENTRIES = 128
 const shortLinkCache = new TtlLruCache<string, string>(SHORT_LINK_CACHE_MAX_ENTRIES, SHORT_LINK_CACHE_TTL_MS)
+const shortLinkTasks = new KeyedCoalescedTasks<string, string>()
 
 /** Clear the in-memory short-link resolution cache (mainly for test isolation). */
 export function clearShortLinkCache(): void {
   shortLinkCache.clear()
 }
 
-/** The canonical BV shape. */
-const BV_PATTERN = /BV[0-9A-Za-z]{10}/
+/** The canonical BV shape with alphanumeric boundaries so longer tokens are not sliced. */
+const BV_PATTERN = /(?:^|[^A-Za-z0-9])(BV[0-9A-Za-z]{10})(?![A-Za-z0-9])/
 
-/** Legacy/numeric av<id> video reference (bare or inside /video/av12345). */
-const AV_PATTERN = /(?:^|[^A-Za-z0-9])av([1-9]\d{0,18})(?![A-Za-z0-9])/i
+/** Explicit bilibili video URL carrying an av<id> (avoids matching "AV1" etc. inside titles). */
+const AV_URL_PATTERN = /(?:^|[^A-Za-z0-9.-])(?:https?:\/\/)?(?:(?:www|m)\.)?bilibili\.com\/video\/av([1-9]\d{0,18})(?![0-9A-Za-z])/i
+
+/** Bare av<id> input (only matched when the entire trimmed input is an av id). */
+const BARE_AV_PATTERN = /^av([1-9]\d{0,18})$/i
 
 /** Official Bilibili short-link domains (b23.tv and bili2233.cn). */
 const SHORT_URL_PATTERN = /https?:\/\/(b23\.tv|bili2233\.cn)\/([0-9A-Za-z]+)/i
-const BARE_SHORT_PATTERN = /(?:^|\s)(b23\.tv|bili2233\.cn)\/([0-9A-Za-z]+)/i
+const BARE_SHORT_PATTERN = /(?:^|[^A-Za-z0-9./-])(b23\.tv|bili2233\.cn)\/([0-9A-Za-z]+)/i
 
 /** Per-hop timeout for short-link redirect probes (ms). */
 const SHORT_LINK_TIMEOUT_MS = 10_000
@@ -58,14 +62,26 @@ export function avToBv(aid: number | bigint): string {
   return chars.join('')
 }
 
-/** Extract a BV id from arbitrary share text, or convert an av<id> when present. */
+/**
+ * Extract a BV id from arbitrary share text, or convert an explicit
+ * `bilibili.com/video/av<id>` URL or bare `av<id>` input.
+ * Plain text tokens such as "AV1" inside a share title are deliberately ignored.
+ */
 export function extractBvid(text: string): string | undefined {
-  const bv = BV_PATTERN.exec(text)?.[0]
+  const bv = BV_PATTERN.exec(text)?.[1]
   if (bv !== undefined) return bv
-  const avMatch = AV_PATTERN.exec(text)
-  if (avMatch?.[1] !== undefined) {
+  const avUrlMatch = AV_URL_PATTERN.exec(text)
+  if (avUrlMatch?.[1] !== undefined) {
     try {
-      return avToBv(BigInt(avMatch[1]))
+      return avToBv(BigInt(avUrlMatch[1]))
+    } catch {
+      return undefined
+    }
+  }
+  const bareAvMatch = BARE_AV_PATTERN.exec(text.trim())
+  if (bareAvMatch?.[1] !== undefined) {
+    try {
+      return avToBv(BigInt(bareAvMatch[1]))
     } catch {
       return undefined
     }
@@ -97,47 +113,68 @@ export async function resolveBvidInput(input: string, signal?: AbortSignal, user
   const initialUrl = 'https://' + short[1].toLowerCase() + '/' + short[2]
   const cached = shortLinkCache.get(initialUrl)
   if (cached !== undefined) return cached
-  let url = initialUrl
-  for (let hop = 0; hop < 3; hop++) {
-    const signals: AbortSignal[] = []
-    if (signal !== undefined) signals.push(signal)
-    signals.push(AbortSignal.timeout(SHORT_LINK_TIMEOUT_MS))
-    let response: Response
-    try {
-      response = await fetch(url, {
-        signal: AbortSignal.any(signals),
-        redirect: 'manual',
-        headers: browserHeaders(effectiveUa),
-      })
-    } catch (cause: unknown) {
-      if (signal?.aborted === true) throw cause
-      throw requestFailure(cause, url, 'short link could not be resolved')
+  return shortLinkTasks.run(initialUrl, async (sharedSignal) => {
+    const again = shortLinkCache.get(initialUrl)
+    if (again !== undefined) return again
+    let url = initialUrl
+    for (let hop = 0; hop < 3; hop++) {
+      const signals: AbortSignal[] = [sharedSignal, AbortSignal.timeout(SHORT_LINK_TIMEOUT_MS)]
+      let response: Response
+      try {
+        response = await fetch(url, {
+          signal: AbortSignal.any(signals),
+          redirect: 'manual',
+          headers: browserHeaders(effectiveUa),
+        })
+      } catch (cause: unknown) {
+        if (sharedSignal.aborted) throw cause
+        throw requestFailure(cause, url, 'short link could not be resolved')
+      }
+      if (response.status === 412) {
+        cancelBody(response)
+        throw new BilibiliError('short link rejected by bilibili risk control (HTTP 412)', 'BILIBILI_RISK_CONTROL', { bilibiliCode: -412 })
+      }
+      if (response.status === 429) {
+        cancelBody(response)
+        throw new BilibiliError('short link rate limited by bilibili (HTTP 429)', 'BILIBILI_RISK_CONTROL')
+      }
+      if (response.status >= 500) {
+        cancelBody(response)
+        throw new BilibiliError('short link server returned HTTP ' + String(response.status), 'BILIBILI_REQUEST_FAILED')
+      }
+      const location = response.status >= 300 && response.status < 400 ? response.headers.get('location') : null
+      cancelBody(response)
+      if (location === null) break
+      let nextUrl: URL
+      try {
+        nextUrl = new URL(location, url)
+      } catch (cause: unknown) {
+        throw new BilibiliError('short link returned an invalid redirect location: ' + location, 'BILIBILI_BAD_RESPONSE', { cause })
+      }
+      if (nextUrl.username.length > 0 || nextUrl.password.length > 0) {
+        throw new BilibiliError('short link redirected to URL with embedded credentials', 'BILIBILI_REDIRECT_REFUSED')
+      }
+      if (!isAllowedRedirectHost(nextUrl.hostname)) {
+        throw new BilibiliError('short link redirected outside bilibili domain (' + nextUrl.hostname + ')', 'BILIBILI_REDIRECT_REFUSED')
+      }
+      if (nextUrl.protocol === 'http:') {
+        if (nextUrl.port !== '' && nextUrl.port !== '80') {
+          throw new BilibiliError('short link redirected to non-HTTPS URL on non-default port (' + nextUrl.host + ')', 'BILIBILI_REDIRECT_REFUSED')
+        }
+        // 规范升级官方 B 站域名内的明文 http 重定向至 https，杜绝后续跳转走明文传输
+        nextUrl.protocol = 'https:'
+        nextUrl.port = ''
+      } else if (nextUrl.protocol !== 'https:') {
+        throw new BilibiliError('short link redirected to disallowed protocol (' + nextUrl.protocol + ')', 'BILIBILI_REDIRECT_REFUSED')
+      }
+      const normalizedNext = nextUrl.toString()
+      const found = extractBvid(normalizedNext)
+      if (found !== undefined) {
+        shortLinkCache.set(initialUrl, found)
+        return found
+      }
+      url = normalizedNext
     }
-    const location = response.headers.get('location')
-    cancelBody(response)
-    if (location === null) break
-    const found = extractBvid(location)
-    if (found !== undefined) {
-      shortLinkCache.set(initialUrl, found)
-      return found
-    }
-    let nextUrl: URL
-    try {
-      nextUrl = new URL(location, url)
-    } catch (cause: unknown) {
-      throw new BilibiliError('short link returned an invalid redirect location: ' + location, 'BILIBILI_BAD_RESPONSE', { cause })
-    }
-    if (!isAllowedRedirectHost(nextUrl.hostname)) {
-      throw new BilibiliError('short link redirected outside bilibili domain (' + nextUrl.hostname + ')', 'BILIBILI_REDIRECT_REFUSED')
-    }
-    if (nextUrl.protocol === 'http:') {
-      // 规范升级官方 B 站域名内的明文 http 重定向至 https，杜绝后续跳转走明文传输
-      nextUrl.protocol = 'https:'
-      if (nextUrl.port === '80') nextUrl.port = ''
-    } else if (nextUrl.protocol !== 'https:') {
-      throw new BilibiliError('short link redirected to disallowed protocol (' + nextUrl.protocol + ')', 'BILIBILI_REDIRECT_REFUSED')
-    }
-    url = nextUrl.toString()
-  }
-  throw new BilibiliError('short link did not resolve to a bilibili video', 'BILIBILI_BAD_REQUEST')
+    throw new BilibiliError('short link did not resolve to a bilibili video', 'BILIBILI_BAD_REQUEST')
+  }, signal)
 }

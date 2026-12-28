@@ -8,7 +8,11 @@
 export declare function clearShortLinkCache(): void;
 /** Deterministically convert a numeric aid (av number) into its canonical BV1... id. */
 export declare function avToBv(aid: number | bigint): string;
-/** Extract a BV id from arbitrary share text, or convert an av<id> when present. */
+/**
+ * Extract a BV id from arbitrary share text, or convert an explicit
+ * `bilibili.com/video/av<id>` URL or bare `av<id>` input.
+ * Plain text tokens such as "AV1" inside a share title are deliberately ignored.
+ */
 export declare function extractBvid(text: string): string | undefined;
 /**
  * Resolve any accepted video reference to a canonical BV id.

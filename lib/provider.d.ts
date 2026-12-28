@@ -11,9 +11,9 @@
 import type { BilibiliCommentRepliesResult, BilibiliCommentsResult, BilibiliDanmakuResult, BilibiliPlayUrlResult, BilibiliPlayerInfo, BilibiliSearchRequest, BilibiliSearchResult, BilibiliSubtitlesResult, BilibiliVideoDetail } from './types.ts';
 export { BILIBILI_ERROR_CODES, BilibiliError } from './types.ts';
 export type { BilibiliErrorCode } from './types.ts';
-export { BILIBILI_ALLOWED_MEDIA_HOST_SUFFIXES, BILIBILI_API_RESPONSE_MAX_BYTES, BILIBILI_BROWSER_HEADERS, BILIBILI_DEFAULT_USER_AGENT, BILIBILI_IMAGE_MAX_BYTES, BILIBILI_SUBTITLE_MAX_BYTES, CoalescedTask, KeyedCoalescedTasks, TLS_INTERCEPTION_CODES, TtlLruCache, assertAllowedMediaUrl, browserHeaders, buildApiUrl, isCredentialSafeUrl, isLoopbackHostname, requestFailure, safeSlice, } from './http.ts';
+export { BILIBILI_ALLOWED_AKAMAI_HOST_PATTERN, BILIBILI_ALLOWED_MEDIA_HOST_SUFFIXES, BILIBILI_API_RESPONSE_MAX_BYTES, BILIBILI_BROWSER_HEADERS, BILIBILI_DEFAULT_USER_AGENT, BILIBILI_IMAGE_MAX_BYTES, BILIBILI_SUBTITLE_MAX_BYTES, CoalescedTask, KeyedCoalescedTasks, TLS_INTERCEPTION_CODES, TtlLruCache, assertAllowedMediaUrl, browserHeaders, buildApiUrl, expandHomePath, isCredentialSafeUrl, isLoopbackHostname, normalizeAllowedMediaHost, requestFailure, safeSlice, } from './http.ts';
 export type { MediaUrlCheckOptions } from './http.ts';
-export { decodeXmlEntities, mapComment, mapCommentRepliesData, mapCommentReply, mapCommentsData, mapPlayUrlData, mapSearchData, mapVideoData, mapVideoshotData, parseDanmakuSegment, parseDanmakuXml, parseSubtitleCues, parseViewPoints, previewPicOf, selectSubtitleTrack, subtitleTracks, } from './parsers.ts';
+export { decodeXmlEntities, hasRiskControlVoucher, mapComment, mapCommentRepliesData, mapCommentReply, mapCommentsData, mapPlayUrlData, mapSearchData, mapVideoData, mapVideoshotData, parseDanmakuSegment, parseDanmakuXml, parseSubtitleCues, parseViewPoints, previewPicOf, selectSubtitleTrack, subtitleTracks, } from './parsers.ts';
 /** Provider registry id for the official API implementation. */
 export declare const BILIBILI_PROVIDER_ID = "bilibili-official";
 /** Default API base URL. */
@@ -102,6 +102,8 @@ export declare class BilibiliOfficialProvider {
     private readonly searchCache;
     private readonly searchTasks;
     private readonly anonymousCookies;
+    private anonymousCookiesSavedAt;
+    private anonStateEpoch;
     private readonly options;
     constructor(options?: BilibiliOfficialProviderOptions);
     /** Wait for any pending asynchronous handshake state persistence write (useful for clean shutdown/tests). */
@@ -116,13 +118,15 @@ export declare class BilibiliOfficialProvider {
     }, signal?: AbortSignal): Promise<BilibiliVideoDetail>;
     /** Resolve target part cid and duration: explicit cid wins, then 1-based page, else P1. */
     private resolvePageInfo;
-    /** Fetch one video's direct mp4 URL (single-segment durl). */
+    /** Fetch one video's direct mp4 URL (single-segment durl), promoting an allowlisted backup when the primary is untrusted (e.g. raw-IP PCDN). */
     playurl(request: {
         readonly bvid: string;
         readonly cid?: number;
         readonly page?: number;
         readonly qn?: number;
     }, signal?: AbortSignal): Promise<BilibiliPlayUrlResult>;
+    /** Promote the first media-allowlisted candidate URL to primary (normalizing default-port http->https) while keeping remaining candidates in backupUrls. */
+    private preferAllowedPlayUrl;
     /**
      * Fetch preview sprite sheet metadata from `/x/player/videoshot`.
      * Falls back to an empty object (so callers use the cover image) when a
@@ -183,8 +187,9 @@ export declare class BilibiliOfficialProvider {
     private requestWbiJson;
     /**
      * One GET against the API host, returning the envelope data on code 0.
-     * Refuses any redirect (credential-bearing requests must never follow one)
-     * and rejects non-JSON bodies and non-zero business codes.
+     * Refuses any redirect (credential-bearing requests must never follow one),
+     * detects silent `v_voucher` risk-control responses, and rejects non-JSON
+     * bodies and non-zero business codes (except explicitly allowlisted codes).
      */
     private requestJson;
     /** Fetch one binary body (danmaku protobuf) from the API host. */
@@ -200,12 +205,17 @@ export declare class BilibiliOfficialProvider {
     /**
      * Bootstrap the anonymous buvid3 cookie from the homepage once per
      * instance (coalesced across concurrent callers without sharing AbortSignals).
+     * Skips direct homepage probing when baseUrl points at a non-official proxy.
      */
     private ensureAnonymousCookies;
+    /** Clear risk-flagged anonymous cookies (both in memory and in stateFile) so future requests re-bootstrap cleanly. */
+    private invalidateAnonymousRiskState;
     /** Merge only allowlisted non-sensitive anonymous Set-Cookie values into the jar (never captures SESSDATA/bili_jct). */
     private captureCookies;
     /** Normalized API host key used to isolate persisted handshake state across baseUrls. */
     private stateHostKey;
+    /** Resolved stateFile path with leading `~/` expanded, or undefined when disabled. */
+    private resolvedStateFile;
     /** Load optional persisted non-sensitive handshake state (WBI keys + anonymous buvid3) once asynchronously. */
     private ensurePersistedStateLoaded;
     /** Enqueue an atomic, non-blocking write of non-sensitive handshake state (never persists user SESSDATA). */
@@ -217,9 +227,10 @@ export declare class BilibiliOfficialProvider {
     private authFingerprint;
     /**
      * One Cookie header joining the anonymous jar with the resolved user
-     * credential; undefined when both are empty. A credential already carrying
-     * an equals sign passes through as a full cookie header; a bare SESSDATA
-     * token is wrapped with its cookie name.
+     * credential; undefined when both are empty. Keys already supplied inside a
+     * full user Cookie header take precedence over anonymous defaults (avoiding
+     * duplicate `buvid3=anon; buvid3=real`). A bare SESSDATA token is wrapped
+     * with its cookie name.
      * @param userCookie - the optional resolved credential.
      * @returns the header value, when anything is present.
      */
@@ -228,10 +239,10 @@ export declare class BilibiliOfficialProvider {
     private userAgent;
     /**
      * Resolve the optional user credential. The literal option wins, then a
-     * readable cookie file (re-read asynchronously on every request, so a rotated
-     * token applies without a restart), then the environment variable, then an
-     * optional dynamic cookieResolver. A bare SESSDATA token and a full Cookie
-     * header are both accepted.
+     * readable cookie file (re-read asynchronously on every request, expanding
+     * leading `~/` and ignoring blank/`#` comment lines), then the environment
+     * variable, then an optional dynamic cookieResolver. A bare SESSDATA token
+     * and a full Cookie header are both accepted.
      * @returns the credential text, or undefined for anonymous access.
      */
     private resolveCookie;

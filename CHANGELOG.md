@@ -5,6 +5,30 @@ GitHub Release 正文。因此**第一个 `## ` 小节必须正好等于 `packag
 (例如 `## 0.2.3`),并且这一节要自带完整叙述 —— 正文会一直取到下一个 `## ` 为止；
 这段说明本身不能放在两个版本小节之间,否则会被当作正文一起发出去。
 
+## 0.5.3
+
+(2026-12-28) **基于两轮逐行静态源码审计与两轮冷启动独立多智能体交叉复审：修复 `~/` 路径未展开、`bilibili_frames` 60s 下载超时被 30s 覆盖、`AV1` 标题劫持短链、`mapSearchData` 评论数字段错配、`stateFile` 24h TTL 滑动续期、Proto3 `t=0s` 弹幕丢弃等高优 Bug，并全面收口风控自愈、并发状态机、媒体白名单与 UGC 安全边界**。
+
+### 高优先级 Bug 与协议正确性修复
+
+- **展开配置路径前导 `~/`**：新增并导出 `expandHomePath`（仅展开 `~`/`~/`/`~\`，避免误伤 `~user`），贯通 `cookieFile`、`stateFile` 与 `ffmpegPath`（覆盖 `src/index.ts`、`BilibiliOfficialProvider` 与 `resolveFfmpegCommand`），根治照搬 `cordis.patch.yml` 模板导致读不到凭据或在当前目录创建字面 `~` 目录的问题。
+- **恢复 `bilibili_frames` 60s 流下载超时**：`BilibiliFramesOptions` 新增独立 `downloadTimeoutMs`，`src/index.ts` 新增并导出 `resolveFramesDownloadTimeoutMs`，不再以默认 30s `requestTimeoutMs` 覆盖 `BILIBILI_FRAMES_DOWNLOAD_TIMEOUT_MS`（60s）；`downloadVideoToFile` 移除 30s 硬地板并统一错误上下文为 `checkedUrl`。
+- **修复短链与链接解析竞态/劫持**：收紧 `av` 匹配为显式 `bilibili.com/video/av<id>` 或完整 `^av<id>$`（根治含 `AV1` 等编码词的 `b23.tv` 分享文案被劫持为 `av1`）；`BV_PATTERN` 增加词边界、`BARE_SHORT_PATTERN` 支持中文标点紧贴；`resolveBvidInput` 引入 `KeyedCoalescedTasks` 并发去重，严格先校重定向域名白名单/userinfo/非默认 `http:` 端口与 412/429/5xx 状态码，再提取 `bvid` 与写缓存。
+- **修复 B 站真实协议字段映射与边界**：`mapSearchData` 将 `comment` 修正为 `review`（`danmaku` 缺省回落 `video_review`），`stripHighlight` 收紧为仅剥 `<em>` 防误删 `<...>` 标题；`mapComment` `authorMid` 兼容字符串 `member.mid` 与数字 `row.mid`；`mapVideoshotData` 剥离 `/x/player/videoshot` 头部 `[0, 0, ...]` 哨兵 `0`；`parseDanmakuSegment` 遵循 Proto3 默认值保留 `t=0s` 片头弹幕并过滤负 `int32` 补码；`parseDanmakuXml` 拦截空 `time`/`mode`/`color` 字段；`mapSearchData`/`mapCommentRepliesData` 补空页熔断，`mapCommentsData` 在 `isEnd === true` 时绝不返回 `nextOffset`；`isoFromUnixSeconds` 与评论时间戳 `stamp()` 防极大时间戳溢出崩溃/`NaN`。
+
+### 风控自愈、并发状态机与安全边界加固
+
+- **收窄媒体白名单并校验 `allowedMediaHosts`**：从 `BILIBILI_ALLOWED_MEDIA_HOST_SUFFIXES` 移除全局多租户域 `'akamaized.net'`，改为内置正则 `BILIBILI_ALLOWED_AKAMAI_HOST_PATTERN` 仅匹配 B 站海外节点 `*-mirrorakam.akamaized.net`；新增并导出 `normalizeAllowedMediaHost`，支持剥除前导 `*.`/`.` 并拒绝单段 TLD、IP 字面量与非法通配符（`apply()` 启动期 fail-closed）。
+- **`stateFile` 精确时间戳与风控自愈**：引入 `anonStateEpoch` 单调代际计数器与 `anonymousCookiesSavedAt` 原始锚点，修复 12h WBI 刷新或非 `buvid3` Cookie 变更导致 24h TTL 滑动续期、未读盘前单条 `Set-Cookie` 覆盖磁盘 `buvid3`、以及并发风控误杀新 `buvid3` 的竞态；`captureCookies` 后置至拒绝 3xx/非 2xx/风控之后；`-412`/`-352`/HTTP 412/`v_voucher` 主动清除内存与磁盘受污染 `buvid3`，并在 `search` `pubdate` 降级与 WBI `-352` 重试前重新引导匿名 Cookie。
+- **静默风控、限流码、`/nav` 与反代引导加固**：新增并导出 `hasRiskControlVoucher`，拦截 HTTP 200/`code: 0` 含 `v_voucher` 载荷防缓存污染；`-799`/`-509`/HTTP 429 统一归类 `BILIBILI_RISK_CONTROL`；`/x/web-interface/nav` 仅放行 `-101` 不再吞掉 `-412`/`-352` 与非 2xx；`wbiKeysFromData` 与读盘校验总长 `>= 64` 防止击穿 `BilibiliError`/`HarnessError`；自定义非官方 `baseUrl` 跳过直连 `www.bilibili.com`，官方引导改用 5s 短超时且失败置位防反复卡顿；`video()` 空壳 `{}` 不写缓存；`playurl()` 自动提拔通过媒体白名单的健康 `backup_url` 节点。
+- **Cookie 解析与明文 HTTP 排障**：`cookieFile` 支持忽略空行、UTF-8 BOM 与 `#` 注释行并拒绝多行非注释或含 CR/LF/NUL 的非法头值；`cookieHeader` 优先用户完整 Cookie 中的同名键避免 `buvid3=anon` 覆盖；`isCredentialSafeUrl` 收紧为 `https:` 或 `http:` 回环；非回环明文 `http://` 下遇 `-101` 且存在已配置凭据时在报错文案中明确提示原因。
+- **`bilibili_frames`、UGC 防注入与输出体验**：`extract` 模式前置校验 `image/png` 支持、按 `Math.min(count, maxImages)` 抽帧、导出 `buildExtractFfmpegArgs` 使用有理分数 `fps` 与 `0.05s` 窄窗下界（消除长视频 `fps=0.0000` 与 `-t 0` 失败）、360P 回退增加同画质熔断、`runCommand` 取消增加 2s `SIGKILL` 升级、临时目录清理增加重试与吞错；`auto` 模式 `<timestamps>` 对齐所选雪碧图页、`<title>` XML 转义并加入视觉 UGC `<note>`；`GUIDANCE`、`SKILL.md`（1,381 B < 1,500 B）、`formatSearchOutput`（新增反斜杠优先的 `sanitizeMarkdownLinkText` 防 CommonMark 链接注入）与 `formatVideoOutput`（无简介时亦输出头部声明）全覆盖不可信 UGC 边界；`formatSubtitleOutput` 区分 `offset` 越界与无字幕时间窗；`danmakuValue` 修复单条截断 `truncated` 标志并在过滤时标注 `overall modes:`/`overall most repeated:`。
+
+### 工程、导出与测试
+
+- `package.json` `files` 新增 `"!lib/**/*.map"` 排除发布包内悬空 SourceMap；`src/index.ts` 清理未使用导入并补齐 `BilibiliPlayUrlResult`、`BilibiliPlayerInfo`、`mapPlayUrlData`、`sanitizeMarkdownLinkText` 等重导出；`TtlLruCache` 防时钟回拨与 `NaN` 参数退化；`buildApiUrl` 规范化 `baseUrl` 首尾空格与 query/hash 拦截；`.github/workflows/release.yml` 增加 Tag 与 `package.json` 版本号一致性校验。
+- 离线单测由 73 项扩充至 **83 项**（覆盖全部三轮审计与两轮冷启动独立审计回归），`npm run typecheck`、`npm run build`、`npm test`（83/83）全部通过。
+
 ## 0.5.2
 
 (2026-12-27) **基于深度安全/可用性审计与 DeepSeek Harness `0.4.0-rc.1` 桌面端真网实机验证：修复真实 B 站 `http://` 封面误杀、`playurl` 缺 `backup_url` 回退、协议相对 `//` 封面丢弃及 `-101` 文案偏差，补齐不可信 UGC 防间接提示词注入边界、`allowedMediaHosts` 反代配置贯通、`stateFile` `0o600` 权限、Chrome 142 默认 UA 及 CI `lib/` 防漂移门禁**。

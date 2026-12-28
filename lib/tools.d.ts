@@ -60,6 +60,8 @@ export declare function parseSearchArgs(args: {
     pageSize?: number;
     order?: string;
 }, maxPageSize: number): BilibiliSearchArgs;
+/** Escape Markdown backslashes and link brackets, and collapse newlines in a third-party video title. */
+export declare function sanitizeMarkdownLinkText(title: string): string;
 /**
  * Format one search result page as the model-facing text block.
  * @param result - the provider search outcome.

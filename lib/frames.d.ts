@@ -39,7 +39,9 @@ export interface BilibiliFramesOptions {
     ffmpegPath?: string;
     /** Environment variable consulted when `ffmpegPath` is unset; defaults to BILI_FFMPEG. */
     ffmpegEnv?: string;
-    /** Per-request stream download timeout (ms); defaults to 60_000. */
+    /** Stream download timeout (ms); takes precedence over `requestTimeoutMs` and defaults to 60_000. */
+    downloadTimeoutMs?: number;
+    /** Legacy per-request stream download timeout (ms); falls back to 60_000 when omitted. */
     requestTimeoutMs?: number;
     /** Custom User-Agent forwarded to short-link expansion and stream downloads. */
     userAgent?: string;
@@ -47,6 +49,8 @@ export interface BilibiliFramesOptions {
     allowedMediaHosts?: readonly string[];
     /** Optional media URL validation options (overrides/augments `allowedMediaHosts`). */
     mediaUrlOptions?: MediaUrlCheckOptions;
+    /** Optional command runner override (for cross-platform unit tests; defaults to built-in `runCommand`). */
+    runCommand?: (command: string, args: readonly string[], signal?: AbortSignal) => Promise<string>;
 }
 /**
  * Resolve the ffmpeg executable the `extract` mode runs.
@@ -123,6 +127,8 @@ export declare function runCommand(command: string, args: readonly string[], sig
  * bypass the 100 MB guard or double memory usage.
  */
 export declare function downloadVideoToFile(url: string, destPath: string, maxBytes: number, timeoutMs: number, signal?: AbortSignal, userAgent?: string, mediaUrlOptions?: MediaUrlCheckOptions): Promise<number>;
+/** Build deterministic ffmpeg extract arguments (exported for cross-platform unit testing). */
+export declare function buildExtractFfmpegArgs(videoPath: string, outDir: string, duration: number, count: number, startSec?: number, endSec?: number): string[];
 /**
  * Pick at most `maxSprites` sprite sheet indices for `auto` mode:
  * - when `[startSec, endSec]` is given and timestamps are available, select sheets intersecting the window;

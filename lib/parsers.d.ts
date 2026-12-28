@@ -71,6 +71,11 @@ export declare function narrowEnvelope(body: unknown): BilibiliEnvelope;
 /** Map a non-zero envelope code into the structured error. */
 export declare function businessError(envelope: BilibiliEnvelope): BilibiliError;
 /**
+ * Detect silent HTTP 200 / `code: 0` risk-control payloads carrying a non-empty
+ * `v_voucher` verification challenge in place of normal business fields.
+ */
+export declare function hasRiskControlVoucher(data: unknown): boolean;
+/**
  * Extract the WBI key filename stems from a nav data payload.
  * @param data - the envelope data payload.
  * @param fetchedAt - epoch milliseconds this pair resolves at (the injected clock).

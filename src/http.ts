@@ -6,6 +6,8 @@
  */
 
 import { isIP } from 'node:net'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { BilibiliError } from './types.ts'
 
 /** Maximum response bytes for image CDN fetches (16 MiB). */
@@ -25,11 +27,23 @@ export const BILIBILI_ALLOWED_MEDIA_HOST_SUFFIXES: readonly string[] = [
   'bilivideo.cn',
   'bilivideo.net',
   'acgvideo.com',
-  'akamaized.net',
   'bilibili.com',
   'biliapi.net',
   'biliapi.com',
 ]
+
+/** Overseas Bilibili Akamai mirror node pattern (avoids trusting arbitrary multi-tenant *.akamaized.net hosts). */
+export const BILIBILI_ALLOWED_AKAMAI_HOST_PATTERN = /^[a-z0-9-]+-mirrorakam\.akamaized\.net$/i
+
+/** Expand a leading `~`, `~/`, or `~\` path prefix to the current user's home directory. */
+export function expandHomePath(filePath: string): string {
+  const trimmed = filePath.trim()
+  if (trimmed === '~') return homedir()
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    return join(homedir(), trimmed.slice(2))
+  }
+  return trimmed
+}
 
 /** Options controlling media/CDN URL validation (explicit test switch for local mock servers). */
 export interface MediaUrlCheckOptions {
@@ -84,9 +98,23 @@ export function buildApiUrl(
   path: string,
   params: Readonly<Record<string, string | number>>,
 ): URL {
-  const normalizedBase = baseUrl.replace(/\/+$/, '')
+  const trimmedBase = baseUrl.trim()
+  let url: URL
+  try {
+    url = new URL(trimmedBase)
+  } catch (cause: unknown) {
+    throw new BilibiliError('invalid bilibili API baseUrl: ' + baseUrl, 'BILIBILI_BAD_REQUEST', { cause })
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    throw new BilibiliError('invalid bilibili API baseUrl protocol: ' + url.protocol, 'BILIBILI_BAD_REQUEST')
+  }
+  if (url.search.length > 0) {
+    throw new BilibiliError('invalid bilibili API baseUrl (must not contain query parameters): ' + baseUrl, 'BILIBILI_BAD_REQUEST')
+  }
   const normalizedPath = path.startsWith('/') ? path : '/' + path
-  const url = new URL(normalizedBase + normalizedPath)
+  url.pathname = url.pathname.replace(/\/+$/, '') + normalizedPath
+  url.hash = ''
+  url.search = ''
   if (Object.prototype.hasOwnProperty.call(params, 'w_rid')) {
     const encoded = Object.entries(params)
       .map(([key, value]) => encodeURIComponent(key) + '=' + encodeURIComponent(String(value)))
@@ -153,10 +181,10 @@ export function isLoopbackHostname(hostname: string): boolean {
 
 /**
  * Only attach credentials (Cookie / Authorization) to HTTPS URLs, or explicit
- * local loopback URLs used by local test/proxy servers.
+ * local HTTP loopback URLs used by local test/proxy servers.
  */
 export function isCredentialSafeUrl(url: URL): boolean {
-  return url.protocol === 'https:' || isLoopbackHostname(url.hostname)
+  return url.protocol === 'https:' || (url.protocol === 'http:' && isLoopbackHostname(url.hostname))
 }
 
 function isIpOrPrivateHostname(hostname: string): boolean {
@@ -177,14 +205,38 @@ function isIpOrPrivateHostname(hostname: string): boolean {
   return false
 }
 
+/**
+ * Normalize and validate one custom `allowedMediaHosts` domain suffix:
+ * strips optional leading `*.` / `.` and trailing `.`, and rejects single-label
+ * TLDs (e.g. `com`), wildcards in the middle, IP literals, and private hosts.
+ */
+export function normalizeAllowedMediaHost(rawSuffix: string): string | undefined {
+  let suffix = rawSuffix.trim().toLowerCase()
+  if (suffix.startsWith('*.')) suffix = suffix.slice(2)
+  while (suffix.startsWith('.')) suffix = suffix.slice(1)
+  suffix = stripBracketsAndTrailingDot(suffix)
+  if (suffix.length === 0 || !suffix.includes('.')) return undefined
+  if (suffix.includes('..') || !/^[a-z0-9.-]+$/.test(suffix)) return undefined
+  const labels = suffix.split('.')
+  if (labels.some(label => label.length === 0 || label.startsWith('-') || label.endsWith('-'))) return undefined
+  if (isIpOrPrivateHostname(suffix)) return undefined
+  return suffix
+}
+
 function matchesHostAllowlist(hostname: string, allowlist: readonly string[]): boolean {
   const host = stripBracketsAndTrailingDot(hostname)
   for (const rawSuffix of allowlist) {
-    const suffix = stripBracketsAndTrailingDot(rawSuffix)
-    if (suffix.length === 0) continue
+    const suffix = normalizeAllowedMediaHost(rawSuffix)
+    if (suffix === undefined) continue
     if (host === suffix || host.endsWith('.' + suffix)) return true
   }
   return false
+}
+
+function matchesBuiltInMediaHost(hostname: string): boolean {
+  const host = stripBracketsAndTrailingDot(hostname)
+  if (BILIBILI_ALLOWED_AKAMAI_HOST_PATTERN.test(host)) return true
+  return matchesHostAllowlist(host, BILIBILI_ALLOWED_MEDIA_HOST_SUFFIXES)
 }
 
 /**
@@ -222,10 +274,10 @@ export function assertAllowedMediaUrl(rawUrl: string, options: MediaUrlCheckOpti
   if (isIpOrPrivateHostname(parsed.hostname)) {
     throw new BilibiliError('bilibili refused IP or private/loopback media URL (' + parsed.hostname + ')', 'BILIBILI_BAD_REQUEST')
   }
-  const allowed = options.allowedMediaHosts !== undefined && options.allowedMediaHosts.length > 0
-    ? [...BILIBILI_ALLOWED_MEDIA_HOST_SUFFIXES, ...options.allowedMediaHosts]
-    : BILIBILI_ALLOWED_MEDIA_HOST_SUFFIXES
-  if (!matchesHostAllowlist(parsed.hostname, allowed)) {
+  const extraAllowed = options.allowedMediaHosts !== undefined && options.allowedMediaHosts.length > 0
+    ? options.allowedMediaHosts
+    : undefined
+  if (!matchesBuiltInMediaHost(parsed.hostname) && (extraAllowed === undefined || !matchesHostAllowlist(parsed.hostname, extraAllowed))) {
     throw new BilibiliError('bilibili refused untrusted media host (' + parsed.hostname + ')', 'BILIBILI_BAD_REQUEST')
   }
   if (parsed.protocol === 'http:') {
@@ -511,8 +563,8 @@ export class TtlLruCache<K, V> {
   private readonly now: () => number
 
   constructor(maxEntries: number, ttlMs: number, now: () => number = Date.now) {
-    this.maxEntries = Math.max(1, maxEntries)
-    this.ttlMs = Math.max(0, ttlMs)
+    this.maxEntries = Number.isFinite(maxEntries) ? Math.max(1, Math.trunc(maxEntries)) : 1
+    this.ttlMs = Number.isFinite(ttlMs) ? Math.max(0, ttlMs) : 0
     this.now = now
   }
 
@@ -524,7 +576,8 @@ export class TtlLruCache<K, V> {
     if (this.ttlMs <= 0) return undefined
     const entry = this.entries.get(key)
     if (entry === undefined) return undefined
-    if (this.now() - entry.fetchedAt >= this.ttlMs) {
+    const age = this.now() - entry.fetchedAt
+    if (age < 0 || age >= this.ttlMs) {
       this.entries.delete(key)
       return undefined
     }

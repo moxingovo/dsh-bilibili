@@ -29,8 +29,9 @@ import type {} from '@deepseek-ai/dsh-llm/types'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { GenericCallView, ToolExecution, ToolResult } from '@deepseek-ai/dsh-tools'
 import { resolveBvidInput } from './links.ts'
-import { BILIBILI_DEFAULT_USER_AGENT, assertAllowedMediaUrl, browserHeaders, cancelBody, expandHomePath, requestFailure } from './http.ts'
+import { AsyncSemaphore, BILIBILI_DEFAULT_USER_AGENT, CoalescedTask, assertAllowedMediaUrl, browserHeaders, cancelBody, expandHomePath, isRedirectStatus, requestFailure } from './http.ts'
 import type { MediaUrlCheckOptions } from './http.ts'
+import { resolveVideoPageTarget } from './parsers.ts'
 import { BVID_PATTERN, rethrowBilibiliToolError } from './tools.ts'
 import { BilibiliError } from './types.ts'
 import type { BilibiliProviderLike } from './types.ts'
@@ -44,6 +45,9 @@ declare module '@deepseek-ai/dsh-llm/types' {
 
 /** Default frame count for `extract` mode. */
 export const BILIBILI_FRAMES_DEFAULT_COUNT = 8
+
+/** Maximum concurrent stream downloads / ffmpeg extractions per plugin instance. */
+export const BILIBILI_FRAMES_EXTRACT_CONCURRENCY = 2
 
 /** Environment variable naming an explicit ffmpeg executable. */
 export const DEFAULT_FFMPEG_ENV = 'BILI_FFMPEG'
@@ -64,6 +68,8 @@ export interface BilibiliFramesOptions {
   allowedMediaHosts?: readonly string[]
   /** Optional media URL validation options (overrides/augments `allowedMediaHosts`). */
   mediaUrlOptions?: MediaUrlCheckOptions
+  /** Maximum concurrent extract downloads and ffmpeg processes (defaults to 2). */
+  extractConcurrency?: number
   /** Optional command runner override (for cross-platform unit tests; defaults to built-in `runCommand`). */
   runCommand?: (command: string, args: readonly string[], signal?: AbortSignal) => Promise<string>
 }
@@ -374,13 +380,13 @@ export async function downloadVideoToFile(
     response = await fetch(checkedUrl, {
       signal: AbortSignal.any(signals),
       redirect: 'manual',
-      headers: browserHeaders(effectiveUa),
+      headers: browserHeaders(effectiveUa, { 'sec-fetch-dest': 'video' }, 'media'),
     })
   } catch (cause: unknown) {
     if (signal?.aborted === true) throw cause
     throw requestFailure(cause, checkedUrl, 'bilibili video download failed')
   }
-  if (response.status >= 300 && response.status < 400) {
+  if (isRedirectStatus(response.status)) {
     cancelBody(response)
     throw new BilibiliError('bilibili refused a video stream redirect (HTTP ' + String(response.status) + ')', 'BILIBILI_REDIRECT_REFUSED')
   }
@@ -400,8 +406,13 @@ export async function downloadVideoToFile(
       )
     }
   }
+  const isAborted = (): boolean => signal?.aborted === true
   if (response.body === null) {
     throw new BilibiliError('download failed: empty response body', 'BILIBILI_REQUEST_FAILED')
+  }
+  if (isAborted()) {
+    cancelBody(response)
+    throw abortErrorOf(signal!)
   }
   const fh = await open(destPath, 'w')
   const reader = response.body.getReader()
@@ -413,7 +424,7 @@ export async function downloadVideoToFile(
       try {
         chunk = await reader.read()
       } catch (cause: unknown) {
-        if (signal?.aborted === true) throw cause
+        if (isAborted()) throw cause
         throw requestFailure(cause, checkedUrl, 'bilibili video stream read failed')
       }
       if (chunk.done) {
@@ -652,6 +663,8 @@ export async function downloadExtractStream(
       )
     }
     let lastError: unknown
+    let firstNonPolicyError: unknown
+    let allRejectedByMediaPolicy = true
     for (const candidate of eligible) {
       try {
         return await downloadVideoToFile(
@@ -665,10 +678,22 @@ export async function downloadExtractStream(
         )
       } catch (err: unknown) {
         if (signal?.aborted === true || isExtractSizeGuardError(err)) throw err
+        if (!(err instanceof BilibiliError && err.code === 'BILIBILI_BAD_REQUEST')) {
+          allRejectedByMediaPolicy = false
+          if (firstNonPolicyError === undefined) firstNonPolicyError = err
+        }
         lastError = err
       }
     }
-    throw lastError
+    if (allRejectedByMediaPolicy && lastError instanceof BilibiliError && lastError.code === 'BILIBILI_BAD_REQUEST') {
+      throw new BilibiliError(
+        'bilibili_frames: upstream only returned stream candidates rejected by the media host allowlist (' +
+        lastError.message + '); use mode=auto or configure allowedMediaHosts',
+        'BILIBILI_FRAMES_UNAVAILABLE',
+        { cause: lastError },
+      )
+    }
+    throw firstNonPolicyError ?? lastError
   }
   try {
     return await downloadAtQuality(32)
@@ -713,12 +738,109 @@ function framesContent(value: BilibiliFramesValue): ContentBlock[] {
   return blocks
 }
 
+interface SharedVideoDownload {
+  readonly task: CoalescedTask<string>
+  refs: number
+  disposed: boolean
+  readyPath?: string
+  dirPromise?: Promise<string>
+  workerDone: Promise<void>
+}
+
 /**
  * Register the `bilibili_frames` tool directly on the plugin's own fiber so
  * host-domain mounts reach agent scopes; execution checks `ctx.get('attachments')`
  * and gates on the calling route's declared image input.
  */
 export function applyBilibiliFramesTool(ctx: Context, service: BilibiliProviderLike, timeoutMs: number, options: BilibiliFramesOptions = {}): void {
+  const extractConcurrency = options.extractConcurrency ?? BILIBILI_FRAMES_EXTRACT_CONCURRENCY
+  const downloadSemaphore = new AsyncSemaphore(extractConcurrency)
+  const ffmpegSemaphore = new AsyncSemaphore(extractConcurrency)
+  const sharedDownloads = new Map<string, SharedVideoDownload>()
+
+  /**
+   * Acquire a reference-counted local MP4 file for `(bvid, cid)`, coalescing
+   * concurrent extract calls targeting the same video part into a single stream
+   * download bounded by `downloadSemaphore`.
+   */
+  const acquireSharedVideo = async (
+    bvid: string,
+    cid: number,
+    signal?: AbortSignal,
+  ): Promise<{ readonly videoPath: string; readonly release: () => Promise<void> }> => {
+    const key = bvid + ':' + String(cid)
+    let entry = sharedDownloads.get(key)
+    if (entry === undefined || entry.disposed) {
+      entry = {
+        task: new CoalescedTask<string>(),
+        refs: 0,
+        disposed: false,
+        workerDone: Promise.resolve(),
+      }
+      sharedDownloads.set(key, entry)
+    }
+    const active = entry
+    active.refs += 1
+    let released = false
+    const release = async (): Promise<void> => {
+      if (released) return
+      released = true
+      active.refs -= 1
+      if (active.refs > 0) return
+      active.disposed = true
+      if (sharedDownloads.get(key) === active) {
+        sharedDownloads.delete(key)
+      }
+      await active.workerDone
+      if (active.dirPromise !== undefined) {
+        const dir = await active.dirPromise.catch(() => undefined)
+        if (dir !== undefined) {
+          await rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => undefined)
+        }
+      }
+    }
+    try {
+      if (active.readyPath !== undefined) {
+        return { videoPath: active.readyPath, release }
+      }
+      const videoPath = await active.task.run(async (sharedSignal) => {
+        if (active.readyPath !== undefined) return active.readyPath
+        let resolveWorkerDone!: () => void
+        active.workerDone = new Promise<void>((resolve) => { resolveWorkerDone = resolve })
+        try {
+          const releaseDlSlot = await downloadSemaphore.acquire(sharedSignal)
+          try {
+            if (sharedSignal.aborted) throw abortErrorOf(sharedSignal)
+            if (active.dirPromise === undefined) {
+              active.dirPromise = mkdtemp(join(tmpdir(), 'dsh-bili-dl-'))
+            }
+            const dir = await active.dirPromise
+            if (sharedSignal.aborted) throw abortErrorOf(sharedSignal)
+            const targetPath = join(dir, 'video.mp4')
+            await downloadExtractStream(service, bvid, cid, targetPath, options, sharedSignal)
+            active.readyPath = targetPath
+            return targetPath
+          } finally {
+            releaseDlSlot()
+          }
+        } catch (err: unknown) {
+          // Synchronously evict failed/cancelled download entry before CoalescedTask cleanup exposes it.
+          active.disposed = true
+          if (sharedDownloads.get(key) === active) {
+            sharedDownloads.delete(key)
+          }
+          throw err
+        } finally {
+          resolveWorkerDone()
+        }
+      }, signal)
+      return { videoPath, release }
+    } catch (error: unknown) {
+      await release()
+      throw error
+    }
+  }
+
   ctx.tools.register(defineTool({
     name: 'bilibili_frames',
     host: 'independent',
@@ -784,19 +906,9 @@ export function applyBilibiliFramesTool(ctx: Context, service: BilibiliProviderL
           throw new BilibiliError('bilibili_frames: deployment image limit does not allow attaching any images', 'BILIBILI_FRAMES_UNAVAILABLE')
         }
         const detail = await service.video({ bvid: input.bvid }, exec.signal)
-        let targetCid = detail.cid
-        let targetDuration = detail.pages[0]?.duration ?? detail.duration
-        if (input.cid !== undefined) {
-          targetCid = input.cid
-          targetDuration = detail.pages.find(p => p.cid === input.cid)?.duration ?? detail.duration
-        } else if (input.page !== undefined) {
-          const matched = detail.pages.find(p => p.page === input.page)
-          if (matched === undefined) {
-            throw new BilibiliError('bilibili_frames: part page=' + String(input.page) + ' not found (total parts: ' + String(detail.pages.length) + ')', 'BILIBILI_BAD_REQUEST')
-          }
-          targetCid = matched.cid
-          targetDuration = matched.duration
-        }
+        const target = resolveVideoPageTarget(detail, input.cid, input.page)
+        const targetCid = target.cid
+        const targetDuration = target.duration
         const committed: ImageAttachmentRef[] = []
         let source: BilibiliFramesValue['meta']['source'] = 'cover'
         let gridMeta: string | undefined
@@ -814,22 +926,31 @@ export function applyBilibiliFramesTool(ctx: Context, service: BilibiliProviderL
           }
           source = 'extract'
           const effectiveCount = Math.min(input.count, maxImages)
-          const tmp = await mkdtemp(join(tmpdir(), 'dsh-bili-frames-'))
+          const ffmpeg = resolveFfmpegCommand(options, process.env)
+          if (!await hasFfmpeg(ffmpeg, exec.signal, options.runCommand)) {
+            throw new BilibiliError('bilibili_frames: ffmpeg is not available (' + ffmpeg + '); set the plugin config ffmpegPath (or BILI_FFMPEG), use mode=auto (preview sprite), or install ffmpeg', 'BILIBILI_FRAMES_UNAVAILABLE')
+          }
+          const sharedVideo = await acquireSharedVideo(input.bvid, targetCid, exec.signal)
+          let outDir: string | undefined
           try {
-            const ffmpeg = resolveFfmpegCommand(options, process.env)
-            if (!await hasFfmpeg(ffmpeg, exec.signal, options.runCommand)) {
-              throw new BilibiliError('bilibili_frames: ffmpeg is not available (' + ffmpeg + '); set the plugin config ffmpegPath (or BILI_FFMPEG), use mode=auto (preview sprite), or install ffmpeg', 'BILIBILI_FRAMES_UNAVAILABLE')
+            outDir = await mkdtemp(join(tmpdir(), 'dsh-bili-frames-'))
+            const releaseFfmpeg = await ffmpegSemaphore.acquire(exec.signal)
+            let frames: string[]
+            try {
+              frames = await extractFrames(ffmpeg, sharedVideo.videoPath, outDir, targetDuration, effectiveCount, input.startSec, input.endSec, exec.signal, options.runCommand)
+            } finally {
+              releaseFfmpeg()
             }
-            const videoPath = join(tmp, 'video.mp4')
-            await downloadExtractStream(service, input.bvid, targetCid, videoPath, options, exec.signal)
-            const frames = await extractFrames(ffmpeg, videoPath, tmp, targetDuration, effectiveCount, input.startSec, input.endSec, exec.signal, options.runCommand)
             for (const framePath of frames.slice(0, maxImages)) {
               const data = new Uint8Array(await readFile(framePath))
               const ref = await attachments.saveImage({ data, mediaType: 'image/png', name: input.bvid + '-' + framePath.split(/[\\/]/).pop() })
               committed.push(ref)
             }
           } finally {
-            await rm(tmp, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => undefined)
+            if (outDir !== undefined) {
+              await rm(outDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => undefined)
+            }
+            await sharedVideo.release()
           }
           if (committed.length === 0) throw new BilibiliError('bilibili_frames: frame extraction produced no images', 'BILIBILI_FRAMES_UNAVAILABLE')
         } else {

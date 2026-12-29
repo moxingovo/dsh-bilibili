@@ -31,6 +31,8 @@ declare module '@deepseek-ai/dsh-llm/types' {
 }
 /** Default frame count for `extract` mode. */
 export declare const BILIBILI_FRAMES_DEFAULT_COUNT = 8;
+/** Maximum concurrent stream downloads / ffmpeg extractions per plugin instance. */
+export declare const BILIBILI_FRAMES_EXTRACT_CONCURRENCY = 2;
 /** Environment variable naming an explicit ffmpeg executable. */
 export declare const DEFAULT_FFMPEG_ENV = "BILI_FFMPEG";
 /** Options for the frames tool beyond the provider instance. */
@@ -49,6 +51,8 @@ export interface BilibiliFramesOptions {
     allowedMediaHosts?: readonly string[];
     /** Optional media URL validation options (overrides/augments `allowedMediaHosts`). */
     mediaUrlOptions?: MediaUrlCheckOptions;
+    /** Maximum concurrent extract downloads and ffmpeg processes (defaults to 2). */
+    extractConcurrency?: number;
     /** Optional command runner override (for cross-platform unit tests; defaults to built-in `runCommand`). */
     runCommand?: (command: string, args: readonly string[], signal?: AbortSignal) => Promise<string>;
 }

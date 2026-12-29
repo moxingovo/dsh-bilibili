@@ -56,8 +56,18 @@ export interface MediaUrlCheckOptions {
 /** Default browser-identifying User-Agent header. */
 export const BILIBILI_DEFAULT_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36'
 
+/** Request header profile matching real browser fetch metadata across API, navigation, and media CDN calls. */
+export type BrowserHeaderProfile = 'api' | 'navigate' | 'media'
+
+const DEFAULT_UA_CLIENT_HINTS: Readonly<Record<string, string>> = {
+  'sec-ch-ua': '"Chromium";v="142", "Google Chrome";v="142", "Not_A Brand";v="99"',
+  'sec-ch-ua-mobile': '?0',
+  'sec-ch-ua-platform': '"Windows"',
+}
+
 /**
- * The headers a real browser sends to bilibili beside its user agent.
+ * The headers a real browser sends to bilibili API endpoints beside its default
+ * desktop Chrome user agent.
  *
  * Risk control fingerprints the whole header set, not only the user agent: a
  * request carrying `user-agent` alone answers `-412` ("request was banned") or
@@ -69,22 +79,105 @@ export const BILIBILI_BROWSER_HEADERS: Readonly<Record<string, string>> = {
   referer: 'https://www.bilibili.com/',
   origin: 'https://www.bilibili.com',
   'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
-  'sec-ch-ua': '"Chromium";v="142", "Google Chrome";v="142", "Not_A Brand";v="99"',
-  'sec-ch-ua-mobile': '?0',
-  'sec-ch-ua-platform': '"Windows"',
+  ...DEFAULT_UA_CLIENT_HINTS,
   'sec-fetch-dest': 'empty',
   'sec-fetch-mode': 'cors',
   'sec-fetch-site': 'same-site',
 }
 
+const NAVIGATE_BASE_HEADERS: Readonly<Record<string, string>> = {
+  accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+  'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
+  'sec-fetch-dest': 'document',
+  'sec-fetch-mode': 'navigate',
+  'sec-fetch-site': 'none',
+  'sec-fetch-user': '?1',
+  'upgrade-insecure-requests': '1',
+}
+
+const MEDIA_BASE_HEADERS: Readonly<Record<string, string>> = {
+  referer: 'https://www.bilibili.com/',
+  'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
+  'sec-fetch-dest': 'empty',
+  'sec-fetch-mode': 'no-cors',
+  'sec-fetch-site': 'cross-site',
+}
+
 /**
  * Build the browser-consistent header set for one request.
+ *
+ * Emits the pinned Chrome 142 Windows `sec-ch-ua*` hints only when using the
+ * built-in default User-Agent so a custom UA (e.g. macOS/Firefox/newer Chrome)
+ * never sends contradictory client-hint headers. Selects fetch metadata matching
+ * the request profile (`api` CORS, `navigate` document hop, or `media` CDN fetch).
+ *
  * @param userAgent - the configured or default user agent.
  * @param extra - per-call headers merged last (for example `accept`).
+ * @param profile - request context profile (defaults to `'api'`).
  * @returns a fresh header record every request may mutate.
  */
-export function browserHeaders(userAgent: string, extra: Readonly<Record<string, string>> = {}): Record<string, string> {
-  return { 'user-agent': userAgent, ...BILIBILI_BROWSER_HEADERS, ...extra }
+export function browserHeaders(
+  userAgent: string,
+  extra: Readonly<Record<string, string>> = {},
+  profile: BrowserHeaderProfile = 'api',
+): Record<string, string> {
+  const hints = userAgent === BILIBILI_DEFAULT_USER_AGENT ? DEFAULT_UA_CLIENT_HINTS : {}
+  if (profile === 'navigate') {
+    return { 'user-agent': userAgent, ...NAVIGATE_BASE_HEADERS, ...hints, ...extra }
+  }
+  if (profile === 'media') {
+    return { 'user-agent': userAgent, ...MEDIA_BASE_HEADERS, ...hints, ...extra }
+  }
+  return {
+    'user-agent': userAgent,
+    referer: 'https://www.bilibili.com/',
+    origin: 'https://www.bilibili.com',
+    'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
+    ...hints,
+    'sec-fetch-dest': 'empty',
+    'sec-fetch-mode': 'cors',
+    'sec-fetch-site': 'same-site',
+    ...extra,
+  }
+}
+
+/**
+ * Validate and parse an API baseUrl consistently across plugin startup and
+ * request building: requires `http:` or `https:`, and rejects embedded
+ * credentials (`username`/`password`) and query parameters (`?query`).
+ */
+export function validateApiBaseUrl(baseUrl: string): URL {
+  const trimmedBase = baseUrl.trim()
+  let url: URL
+  try {
+    url = new URL(trimmedBase)
+  } catch (cause: unknown) {
+    throw new BilibiliError('invalid bilibili API baseUrl: ' + baseUrl, 'BILIBILI_BAD_REQUEST', { cause })
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    throw new BilibiliError('invalid bilibili API baseUrl protocol: ' + url.protocol, 'BILIBILI_BAD_REQUEST')
+  }
+  if (url.username.length > 0 || url.password.length > 0) {
+    throw new BilibiliError('invalid bilibili API baseUrl (must not contain embedded credentials): ' + url.host, 'BILIBILI_BAD_REQUEST')
+  }
+  if (url.search.length > 0) {
+    throw new BilibiliError('invalid bilibili API baseUrl (must not contain query parameters): ' + url.origin + url.pathname, 'BILIBILI_BAD_REQUEST')
+  }
+  return url
+}
+
+/**
+ * Normalize an API baseUrl into a canonical host+path key for state isolation
+ * (lowercased host, default port stripped, hash removed, trailing slashes stripped).
+ */
+export function normalizeBaseUrlHostKey(baseUrl: string): string {
+  const trimmed = baseUrl.trim()
+  try {
+    const parsed = new URL(trimmed)
+    return parsed.origin + parsed.pathname.replace(/\/+$/, '')
+  } catch {
+    return trimmed.replace(/\/+$/, '')
+  }
 }
 
 /**
@@ -98,19 +191,7 @@ export function buildApiUrl(
   path: string,
   params: Readonly<Record<string, string | number>>,
 ): URL {
-  const trimmedBase = baseUrl.trim()
-  let url: URL
-  try {
-    url = new URL(trimmedBase)
-  } catch (cause: unknown) {
-    throw new BilibiliError('invalid bilibili API baseUrl: ' + baseUrl, 'BILIBILI_BAD_REQUEST', { cause })
-  }
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-    throw new BilibiliError('invalid bilibili API baseUrl protocol: ' + url.protocol, 'BILIBILI_BAD_REQUEST')
-  }
-  if (url.search.length > 0) {
-    throw new BilibiliError('invalid bilibili API baseUrl (must not contain query parameters): ' + baseUrl, 'BILIBILI_BAD_REQUEST')
-  }
+  const url = validateApiBaseUrl(baseUrl)
   const normalizedPath = path.startsWith('/') ? path : '/' + path
   url.pathname = url.pathname.replace(/\/+$/, '') + normalizedPath
   url.hash = ''
@@ -153,6 +234,11 @@ export function safeSlice(text: string, maxChars: number): string {
   const last = text.charCodeAt(maxChars - 1)
   if (last >= 0xd800 && last <= 0xdbff) return text.slice(0, maxChars - 1)
   return text.slice(0, maxChars)
+}
+
+/** Standard HTTP redirect status codes (excludes 304 Not Modified and 300 Multiple Choices). */
+export function isRedirectStatus(status: number): boolean {
+  return status === 301 || status === 302 || status === 303 || status === 307 || status === 308
 }
 
 /** Safely cancel an unread response body without leaking unhandled rejections. */
@@ -421,7 +507,11 @@ export function requestFailure(cause: unknown, target: string | URL, label = 'bi
   return new BilibiliError(label + ': ' + detail, 'BILIBILI_REQUEST_FAILED', { cause })
 }
 
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+/** Abort-aware delay helper; rejects immediately with `signal.reason` when aborted. */
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) {
+    return signal?.aborted === true ? Promise.reject(signal.reason) : Promise.resolve()
+  }
   return new Promise((resolve, reject) => {
     if (signal?.aborted === true) {
       reject(signal.reason)
@@ -626,5 +716,70 @@ export class KeyedCoalescedTasks<K, V> {
       }
     }
     return current.run(factory, signal).finally(cleanup)
+  }
+}
+
+/**
+ * Bounded FIFO async semaphore with AbortSignal-aware queueing so cancelled
+ * waiters leave the queue cleanly without leaking concurrency slots.
+ */
+export class AsyncSemaphore {
+  private readonly max: number
+  private active = 0
+  private readonly waiters: Array<{
+    readonly grant: () => void
+    cancelled: boolean
+  }> = []
+
+  constructor(max: number) {
+    this.max = Number.isFinite(max) ? Math.max(1, Math.trunc(max)) : 1
+  }
+
+  get inUse(): number {
+    return this.active
+  }
+
+  acquire(signal?: AbortSignal): Promise<() => void> {
+    if (signal?.aborted === true) {
+      return Promise.reject(signal.reason ?? Object.assign(new Error('operation aborted'), { name: 'AbortError' }))
+    }
+    const makeRelease = (): (() => void) => {
+      let released = false
+      return () => {
+        if (released) return
+        released = true
+        this.active -= 1
+        while (this.waiters.length > 0) {
+          const next = this.waiters.shift()!
+          if (!next.cancelled) {
+            this.active += 1
+            next.grant()
+            return
+          }
+        }
+      }
+    }
+    if (this.active < this.max) {
+      this.active += 1
+      return Promise.resolve(makeRelease())
+    }
+    return new Promise<() => void>((resolve, reject) => {
+      const entry = {
+        cancelled: false,
+        grant: () => {
+          signal?.removeEventListener('abort', onAbort)
+          resolve(makeRelease())
+        },
+      }
+      const onAbort = (): void => {
+        if (entry.cancelled) return
+        entry.cancelled = true
+        const idx = this.waiters.indexOf(entry)
+        if (idx !== -1) this.waiters.splice(idx, 1)
+        reject(signal?.reason ?? Object.assign(new Error('operation aborted'), { name: 'AbortError' }))
+      }
+      signal?.addEventListener('abort', onAbort, { once: true })
+      this.waiters.push(entry)
+    })
   }
 }

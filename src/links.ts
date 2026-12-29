@@ -5,7 +5,7 @@
  * official Bilibili domains.
  */
 
-import { BILIBILI_DEFAULT_USER_AGENT, KeyedCoalescedTasks, TtlLruCache, browserHeaders, cancelBody, requestFailure } from './http.ts'
+import { BILIBILI_DEFAULT_USER_AGENT, KeyedCoalescedTasks, TtlLruCache, browserHeaders, cancelBody, isRedirectStatus, requestFailure } from './http.ts'
 import { BilibiliError } from './types.ts'
 
 /** In-memory short-link resolution cache TTL (1 hour). */
@@ -22,15 +22,21 @@ export function clearShortLinkCache(): void {
 /** The canonical BV shape with alphanumeric boundaries so longer tokens are not sliced. */
 const BV_PATTERN = /(?:^|[^A-Za-z0-9])(BV[0-9A-Za-z]{10})(?![A-Za-z0-9])/
 
-/** Explicit bilibili video URL carrying an av<id> (avoids matching "AV1" etc. inside titles). */
-const AV_URL_PATTERN = /(?:^|[^A-Za-z0-9.-])(?:https?:\/\/)?(?:(?:www|m)\.)?bilibili\.com\/video\/av([1-9]\d{0,18})(?![0-9A-Za-z])/i
+/** Strict canonical BV id shape for query-parameter checks. */
+const STRICT_BVID_PATTERN = /^BV[0-9A-Za-z]{10}$/
+
+/** Explicit bilibili video URL carrying a canonical BV id (covers bilibili.com/(s/)video/BV... and direct b23.tv/(video/)BV...). */
+const BV_URL_PATTERN = /(?:^|[^A-Za-z0-9.-])(?:[Hh][Tt][Tt][Pp][Ss]?:\/\/)?(?:(?:(?:[Ww][Ww][Ww]|[Mm])\.)?[Bb][Ii][Ll][Ii][Bb][Ii][Ll][Ii]\.[Cc][Oo][Mm]\/(?:[Ss]\/)?[Vv][Ii][Dd][Ee][Oo]\/|(?:[Bb]23\.[Tt][Vv]|[Bb][Ii][Ll][Ii]2233\.[Cc][Nn])\/(?:[Vv][Ii][Dd][Ee][Oo]\/)?)(BV[0-9A-Za-z]{10})(?![0-9A-Za-z])/
+
+/** Explicit bilibili video URL carrying an av<id> (covers bilibili.com/(s/)video/av... and direct b23.tv/(video/)av...). */
+const AV_URL_PATTERN = /(?:^|[^A-Za-z0-9.-])(?:https?:\/\/)?(?:(?:(?:www|m)\.)?bilibili\.com\/(?:s\/)?video\/|(?:b23\.tv|bili2233\.cn)\/(?:video\/)?)av([1-9]\d{0,18})(?![0-9A-Za-z])/i
 
 /** Bare av<id> input (only matched when the entire trimmed input is an av id). */
 const BARE_AV_PATTERN = /^av([1-9]\d{0,18})$/i
 
-/** Official Bilibili short-link domains (b23.tv and bili2233.cn). */
-const SHORT_URL_PATTERN = /https?:\/\/(b23\.tv|bili2233\.cn)\/([0-9A-Za-z]+)/i
-const BARE_SHORT_PATTERN = /(?:^|[^A-Za-z0-9./-])(b23\.tv|bili2233\.cn)\/([0-9A-Za-z]+)/i
+/** Official Bilibili short-link domains (b23.tv and bili2233.cn); excludes multi-segment paths such as /video/... while allowing trailing `/`. */
+const SHORT_URL_PATTERN = /https?:\/\/(b23\.tv|bili2233\.cn)\/([0-9A-Za-z]+)(?![0-9A-Za-z]|\/[0-9A-Za-z])/i
+const BARE_SHORT_PATTERN = /(?:^|[^A-Za-z0-9./-])(b23\.tv|bili2233\.cn)\/([0-9A-Za-z]+)(?![0-9A-Za-z]|\/[0-9A-Za-z])/i
 
 /** Per-hop timeout for short-link redirect probes (ms). */
 const SHORT_LINK_TIMEOUT_MS = 10_000
@@ -62,22 +68,38 @@ export function avToBv(aid: number | bigint): string {
   return chars.join('')
 }
 
+/** Extract a BV id only from an explicit `bilibili.com/video/(BV...|av...)` URL. */
+function extractExplicitVideoUrlBvid(text: string): string | undefined {
+  const bvUrlMatch = BV_URL_PATTERN.exec(text)
+  const avUrlMatch = AV_URL_PATTERN.exec(text)
+  const bvCandidate = bvUrlMatch?.[1] !== undefined
+    ? { index: bvUrlMatch.index, bvid: bvUrlMatch[1] }
+    : undefined
+  let avCandidate: { index: number; bvid: string } | undefined
+  if (avUrlMatch?.[1] !== undefined) {
+    try {
+      avCandidate = { index: avUrlMatch.index, bvid: avToBv(BigInt(avUrlMatch[1])) }
+    } catch {
+      avCandidate = undefined
+    }
+  }
+  if (bvCandidate !== undefined && avCandidate !== undefined) {
+    return bvCandidate.index <= avCandidate.index ? bvCandidate.bvid : avCandidate.bvid
+  }
+  return bvCandidate?.bvid ?? avCandidate?.bvid
+}
+
 /**
- * Extract a BV id from arbitrary share text, or convert an explicit
- * `bilibili.com/video/av<id>` URL or bare `av<id>` input.
+ * Extract a BV id from arbitrary share text, prioritizing explicit
+ * `bilibili.com/video/BV...` / `bilibili.com/video/av<id>` URLs over free-text
+ * BV tokens inside titles, then falling back to free-text BV or bare `av<id>`.
  * Plain text tokens such as "AV1" inside a share title are deliberately ignored.
  */
 export function extractBvid(text: string): string | undefined {
+  const fromUrl = extractExplicitVideoUrlBvid(text)
+  if (fromUrl !== undefined) return fromUrl
   const bv = BV_PATTERN.exec(text)?.[1]
   if (bv !== undefined) return bv
-  const avUrlMatch = AV_URL_PATTERN.exec(text)
-  if (avUrlMatch?.[1] !== undefined) {
-    try {
-      return avToBv(BigInt(avUrlMatch[1]))
-    } catch {
-      return undefined
-    }
-  }
   const bareAvMatch = BARE_AV_PATTERN.exec(text.trim())
   if (bareAvMatch?.[1] !== undefined) {
     try {
@@ -89,24 +111,39 @@ export function extractBvid(text: string): string | undefined {
   return undefined
 }
 
+/** Extract a BV id strictly from a redirect target URL's video path or `bvid` query parameter (never arbitrary query strings). */
+function extractRedirectTargetBvid(targetUrl: URL): string | undefined {
+  const host = targetUrl.hostname.toLowerCase().replace(/\.+$/, '')
+  const fromPath = extractExplicitVideoUrlBvid(targetUrl.protocol + '//' + host + targetUrl.pathname)
+  if (fromPath !== undefined) return fromPath
+  const queryBvid = targetUrl.searchParams.get('bvid')?.trim()
+  if (queryBvid !== undefined && STRICT_BVID_PATTERN.test(queryBvid)) return queryBvid
+  return undefined
+}
+
 /** Allow redirects only within official Bilibili domains to prevent SSRF. */
 function isAllowedRedirectHost(hostname: string): boolean {
-  const host = hostname.toLowerCase()
+  const host = hostname.trim().toLowerCase().replace(/\.+$/, '')
   return host === 'b23.tv' || host === 'bili2233.cn' || host === 'bilibili.com' || host.endsWith('.bilibili.com')
 }
 
 /**
  * Resolve any accepted video reference to a canonical BV id.
  *
- * Accepted: `BV...`, `av<digits>`, `https://www.bilibili.com/video/BV...|av...`,
- * share text containing any of them, or `b23.tv/<code>` / `bili2233.cn/<code>`.
+ * Priority order:
+ * 1. Explicit `bilibili.com/video/BV...|av...` URL;
+ * 2. Official short link (`b23.tv/<code>` / `bili2233.cn/<code>`), so a BV id
+ *    mentioned inside a share title never hijacks the real target short link;
+ * 3. Free-text `BV...` or bare `av<digits>`.
  */
 export async function resolveBvidInput(input: string, signal?: AbortSignal, userAgent?: string): Promise<string> {
   const trimmed = input.trim()
-  const direct = extractBvid(trimmed)
-  if (direct !== undefined) return direct
+  const explicitUrl = extractExplicitVideoUrlBvid(trimmed)
+  if (explicitUrl !== undefined) return explicitUrl
   const short = SHORT_URL_PATTERN.exec(trimmed) ?? BARE_SHORT_PATTERN.exec(trimmed)
   if (short === null || short[1] === undefined || short[2] === undefined) {
+    const direct = extractBvid(trimmed)
+    if (direct !== undefined) return direct
     throw new BilibiliError('bvid must be a BV/av id or a b23.tv / bili2233.cn / bilibili.com video link', 'BILIBILI_BAD_REQUEST')
   }
   const effectiveUa = userAgent !== undefined && userAgent.trim().length > 0 ? userAgent.trim() : BILIBILI_DEFAULT_USER_AGENT
@@ -124,7 +161,7 @@ export async function resolveBvidInput(input: string, signal?: AbortSignal, user
         response = await fetch(url, {
           signal: AbortSignal.any(signals),
           redirect: 'manual',
-          headers: browserHeaders(effectiveUa),
+          headers: browserHeaders(effectiveUa, {}, 'navigate'),
         })
       } catch (cause: unknown) {
         if (sharedSignal.aborted) throw cause
@@ -142,7 +179,7 @@ export async function resolveBvidInput(input: string, signal?: AbortSignal, user
         cancelBody(response)
         throw new BilibiliError('short link server returned HTTP ' + String(response.status), 'BILIBILI_REQUEST_FAILED')
       }
-      const location = response.status >= 300 && response.status < 400 ? response.headers.get('location') : null
+      const location = isRedirectStatus(response.status) ? response.headers.get('location') : null
       cancelBody(response)
       if (location === null) break
       let nextUrl: URL
@@ -168,7 +205,7 @@ export async function resolveBvidInput(input: string, signal?: AbortSignal, user
         throw new BilibiliError('short link redirected to disallowed protocol (' + nextUrl.protocol + ')', 'BILIBILI_REDIRECT_REFUSED')
       }
       const normalizedNext = nextUrl.toString()
-      const found = extractBvid(normalizedNext)
+      const found = extractRedirectTargetBvid(nextUrl)
       if (found !== undefined) {
         shortLinkCache.set(initialUrl, found)
         return found

@@ -8,12 +8,12 @@
  * refuses redirects, and credentials are sent only to the configured API host
  * — never to subtitle or image CDN hosts.
  */
-import type { BilibiliCommentRepliesResult, BilibiliCommentsResult, BilibiliDanmakuResult, BilibiliPlayUrlResult, BilibiliPlayerInfo, BilibiliSearchRequest, BilibiliSearchResult, BilibiliSubtitlesResult, BilibiliVideoDetail } from './types.ts';
+import type { BilibiliCommentRepliesResult, BilibiliCommentsResult, BilibiliCredentialScope, BilibiliDanmakuResult, BilibiliPlayUrlResult, BilibiliPlayerInfo, BilibiliSearchRequest, BilibiliSearchResult, BilibiliSubtitlesResult, BilibiliVideoDetail } from './types.ts';
 export { BILIBILI_ERROR_CODES, BilibiliError } from './types.ts';
-export type { BilibiliErrorCode } from './types.ts';
-export { BILIBILI_ALLOWED_AKAMAI_HOST_PATTERN, BILIBILI_ALLOWED_MEDIA_HOST_SUFFIXES, BILIBILI_API_RESPONSE_MAX_BYTES, BILIBILI_BROWSER_HEADERS, BILIBILI_DEFAULT_USER_AGENT, BILIBILI_IMAGE_MAX_BYTES, BILIBILI_SUBTITLE_MAX_BYTES, CoalescedTask, KeyedCoalescedTasks, TLS_INTERCEPTION_CODES, TtlLruCache, assertAllowedMediaUrl, browserHeaders, buildApiUrl, expandHomePath, isCredentialSafeUrl, isLoopbackHostname, normalizeAllowedMediaHost, requestFailure, safeSlice, } from './http.ts';
-export type { MediaUrlCheckOptions } from './http.ts';
-export { decodeXmlEntities, hasRiskControlVoucher, mapComment, mapCommentRepliesData, mapCommentReply, mapCommentsData, mapPlayUrlData, mapSearchData, mapVideoData, mapVideoshotData, parseDanmakuSegment, parseDanmakuXml, parseSubtitleCues, parseViewPoints, previewPicOf, selectSubtitleTrack, subtitleTracks, } from './parsers.ts';
+export type { BilibiliCredentialScope, BilibiliErrorCode } from './types.ts';
+export { AsyncSemaphore, BILIBILI_ALLOWED_AKAMAI_HOST_PATTERN, BILIBILI_ALLOWED_MEDIA_HOST_SUFFIXES, BILIBILI_API_RESPONSE_MAX_BYTES, BILIBILI_BROWSER_HEADERS, BILIBILI_DEFAULT_USER_AGENT, BILIBILI_IMAGE_MAX_BYTES, BILIBILI_SUBTITLE_MAX_BYTES, CoalescedTask, KeyedCoalescedTasks, TLS_INTERCEPTION_CODES, TtlLruCache, assertAllowedMediaUrl, browserHeaders, buildApiUrl, expandHomePath, isCredentialSafeUrl, isLoopbackHostname, isRedirectStatus, normalizeAllowedMediaHost, normalizeBaseUrlHostKey, requestFailure, safeSlice, validateApiBaseUrl, } from './http.ts';
+export type { BrowserHeaderProfile, MediaUrlCheckOptions } from './http.ts';
+export { decodeXmlEntities, hasRiskControlVoucher, mapComment, mapCommentRepliesData, mapCommentReply, mapCommentsData, mapPlayUrlData, mapSearchData, mapVideoData, mapVideoshotData, parseDanmakuSegment, parseDanmakuXml, parseSubtitleCues, parseViewPoints, previewPicOf, resolveVideoPageTarget, selectSubtitleTrack, subtitleTracks, } from './parsers.ts';
 /** Provider registry id for the official API implementation. */
 export declare const BILIBILI_PROVIDER_ID = "bilibili-official";
 /** Default API base URL. */
@@ -40,6 +40,14 @@ export declare const BILIBILI_VIDEO_CACHE_TTL_MS: number;
 export declare const BILIBILI_PLAYER_CACHE_TTL_MS: number;
 /** In-memory TTL for cached video search pages. */
 export declare const BILIBILI_SEARCH_CACHE_TTL_MS: number;
+/** Default cooldown applied to subsequent API requests after HTTP 412/429 or risk-control rejection (ms). */
+export declare const BILIBILI_DEFAULT_RISK_COOLDOWN_MS = 1500;
+/**
+ * Distinguish a full Cookie header (`SESSDATA=...; buvid3=...` or `name=value`)
+ * from a bare SESSDATA token (including tokens that happen to end with Base64
+ * `=` / `==` padding or contain non-key characters such as commas before `=`).
+ */
+export declare function isCookieHeaderFormat(value: string): boolean;
 /** Options for one provider instance; the plugin resolves the cookie. */
 export interface BilibiliOfficialProviderOptions {
     /** API base URL; defaults to BILIBILI_DEFAULT_BASE_URL. */
@@ -76,6 +84,20 @@ export interface BilibiliOfficialProviderOptions {
     allowUntrustedMediaHosts?: boolean;
     /** Optional additional trusted media/CDN domain suffixes. */
     allowedMediaHosts?: readonly string[];
+    /**
+     * Controls which endpoints attach optional user credentials (`SESSDATA`):
+     * - `'minimal'` (default): `/nav` and `/videoshot` are strictly anonymous;
+     *   `/view` and danmaku run anonymous-first (`/view` auto-upgrades to `SESSDATA`
+     *   once on `-101`); `subtitles`, `playurl`, `comments`, and `search` attach
+     *   `SESSDATA` when configured.
+     * - `'all'`: attaches `SESSDATA` across standard API endpoints (except `/nav`
+     *   and `/videoshot`).
+     */
+    credentialScope?: BilibiliCredentialScope;
+    /** Optional minimum spacing (ms) between outbound API requests; default 0 (disabled). */
+    minRequestIntervalMs?: number;
+    /** Cooldown (ms) applied to subsequent API requests after HTTP 412/429 or risk control; default 1500. Set 0 to disable. */
+    riskCooldownMs?: number;
 }
 /**
  * The official provider. One instance per plugin; WBI keys, anonymous cookies,
@@ -91,6 +113,9 @@ export declare class BilibiliOfficialProvider {
     private stateLoaded;
     private bootstrapAttempted;
     private stateWriteChain;
+    private readonly apiPacerGate;
+    private lastApiDispatchAt;
+    private riskCooldownUntil;
     private readonly danmakuCache;
     private readonly danmakuTasks;
     private readonly videoCache;
@@ -129,8 +154,8 @@ export declare class BilibiliOfficialProvider {
     private preferAllowedPlayUrl;
     /**
      * Fetch preview sprite sheet metadata from `/x/player/videoshot`.
-     * Falls back to an empty object (so callers use the cover image) when a
-     * video has no generated videoshot sprite.
+     * Runs strictly anonymous (never attaches user SESSDATA) and falls back to an
+     * empty object when a video has no generated videoshot sprite.
      */
     playerInfo(request: {
         readonly bvid: string;
@@ -156,8 +181,10 @@ export declare class BilibiliOfficialProvider {
      *
      * The XML list endpoint (`x/v1/dm/list.so`) only returns the first ~600
      * lines, so the complete stream comes from the player's 6-minute protobuf
-     * segments (`x/v2/dm/web/seg.so`, segment_index 1..N). The XML endpoint is
-     * kept as a fallback when a segment request fails.
+     * segments (`x/v2/dm/web/seg.so`, segment_index 1..N). Fatal risk-control,
+     * TLS, or redirect errors trip a circuit breaker immediately so remaining
+     * segments are not hammered; XML fallback runs only when segments fail with
+     * non-fatal errors and produce zero entries.
      */
     danmaku(request: {
         readonly bvid: string;
@@ -194,7 +221,7 @@ export declare class BilibiliOfficialProvider {
     private requestJson;
     /** Fetch one binary body (danmaku protobuf) from the API host. */
     private fetchBinary;
-    /** Resolve the WBI key pair, reusing a fresh cached/persisted pair and coalescing concurrent nav requests. */
+    /** Resolve the WBI key pair, reusing a fresh cached/persisted pair and coalescing concurrent nav requests (strictly anonymous). */
     private resolveWbiKeys;
     /**
      * Fetch one subtitle track JSON cue file from its CDN host. Deliberately
@@ -220,6 +247,17 @@ export declare class BilibiliOfficialProvider {
     private ensurePersistedStateLoaded;
     /** Enqueue an atomic, non-blocking write of non-sensitive handshake state (never persists user SESSDATA). */
     private schedulePersistState;
+    private credentialScope;
+    /** Record a short cooldown window after risk-control or rate-limit responses. */
+    private recordRiskCooldown;
+    /**
+     * Enforce optional client-side minimum spacing (`minRequestIntervalMs`) and
+     * post-risk-control cooldown (`riskCooldownMs`) before outbound API calls.
+     * Uses an abort-aware single-permit gate so cancelled waiters leave cleanly
+     * without inflating delay for subsequent callers, and re-checks cooldown
+     * updates after waking so newly triggered 412/429 windows are honored.
+     */
+    private paceApiRequest;
     private mediaUrlOptions;
     /** Return the resolved user cookie only when the configured baseUrl permits sending credentials. */
     private resolveEffectiveUserCookie;
@@ -229,8 +267,8 @@ export declare class BilibiliOfficialProvider {
      * One Cookie header joining the anonymous jar with the resolved user
      * credential; undefined when both are empty. Keys already supplied inside a
      * full user Cookie header take precedence over anonymous defaults (avoiding
-     * duplicate `buvid3=anon; buvid3=real`). A bare SESSDATA token is wrapped
-     * with its cookie name.
+     * duplicate `buvid3=anon; buvid3=real`). A bare SESSDATA token (including
+     * Base64-padded tokens ending with `=`) is wrapped with `SESSDATA=`.
      * @param userCookie - the optional resolved credential.
      * @returns the header value, when anything is present.
      */

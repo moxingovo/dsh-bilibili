@@ -6,6 +6,17 @@
 /** Bilibili search sort orders (the search/type endpoint order vocabulary). */
 export type BilibiliSearchOrder = 'totalrank' | 'click' | 'pubdate' | 'dm'
 
+/**
+ * Credential attachment scope for optional user SESSDATA cookies:
+ * - `minimal` (default): keeps `/nav` and `/videoshot` strictly anonymous, runs
+ *   `/view` and danmaku anonymous-first (upgrading `/view` to SESSDATA once on
+ *   `-101`), and attaches SESSDATA where login is commonly required (`subtitles`,
+ *   `playurl`, `comments`, `search`).
+ * - `all`: attaches SESSDATA across standard API endpoints (except `/nav` and
+ *   `/videoshot`, which never require user credentials).
+ */
+export type BilibiliCredentialScope = 'minimal' | 'all'
+
 /** One search page request. The tool layer owns page and size bounds. */
 export interface BilibiliSearchRequest {
   /** Search keyword; the provider percent-encodes it. */

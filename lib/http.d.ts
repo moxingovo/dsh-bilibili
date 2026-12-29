@@ -26,8 +26,11 @@ export interface MediaUrlCheckOptions {
 }
 /** Default browser-identifying User-Agent header. */
 export declare const BILIBILI_DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36";
+/** Request header profile matching real browser fetch metadata across API, navigation, and media CDN calls. */
+export type BrowserHeaderProfile = 'api' | 'navigate' | 'media';
 /**
- * The headers a real browser sends to bilibili beside its user agent.
+ * The headers a real browser sends to bilibili API endpoints beside its default
+ * desktop Chrome user agent.
  *
  * Risk control fingerprints the whole header set, not only the user agent: a
  * request carrying `user-agent` alone answers `-412` ("request was banned") or
@@ -38,11 +41,29 @@ export declare const BILIBILI_DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0
 export declare const BILIBILI_BROWSER_HEADERS: Readonly<Record<string, string>>;
 /**
  * Build the browser-consistent header set for one request.
+ *
+ * Emits the pinned Chrome 142 Windows `sec-ch-ua*` hints only when using the
+ * built-in default User-Agent so a custom UA (e.g. macOS/Firefox/newer Chrome)
+ * never sends contradictory client-hint headers. Selects fetch metadata matching
+ * the request profile (`api` CORS, `navigate` document hop, or `media` CDN fetch).
+ *
  * @param userAgent - the configured or default user agent.
  * @param extra - per-call headers merged last (for example `accept`).
+ * @param profile - request context profile (defaults to `'api'`).
  * @returns a fresh header record every request may mutate.
  */
-export declare function browserHeaders(userAgent: string, extra?: Readonly<Record<string, string>>): Record<string, string>;
+export declare function browserHeaders(userAgent: string, extra?: Readonly<Record<string, string>>, profile?: BrowserHeaderProfile): Record<string, string>;
+/**
+ * Validate and parse an API baseUrl consistently across plugin startup and
+ * request building: requires `http:` or `https:`, and rejects embedded
+ * credentials (`username`/`password`) and query parameters (`?query`).
+ */
+export declare function validateApiBaseUrl(baseUrl: string): URL;
+/**
+ * Normalize an API baseUrl into a canonical host+path key for state isolation
+ * (lowercased host, default port stripped, hash removed, trailing slashes stripped).
+ */
+export declare function normalizeBaseUrlHostKey(baseUrl: string): string;
 /**
  * Join baseUrl and an API path while preserving any reverse-proxy path prefix
  * (e.g. `https://proxy.example/bili` + `/x/web-interface/view`).
@@ -54,6 +75,8 @@ export declare function buildApiUrl(baseUrl: string, path: string, params: Reado
 export declare const TLS_INTERCEPTION_CODES: ReadonlySet<string>;
 /** Slice text to at most maxChars UTF-16 code units without splitting a surrogate pair. */
 export declare function safeSlice(text: string, maxChars: number): string;
+/** Standard HTTP redirect status codes (excludes 304 Not Modified and 300 Multiple Choices). */
+export declare function isRedirectStatus(status: number): boolean;
 /** Safely cancel an unread response body without leaking unhandled rejections. */
 export declare function cancelBody(response: Response): void;
 /** Return true when hostname points to a local loopback interface (localhost, 127.0.0.0/8, ::1). */
@@ -92,6 +115,8 @@ export declare function readResponseTextWithLimit(response: Response, maxBytes: 
  * underlying error code (e.g. `[ECONNREFUSED]`) on general network failures.
  */
 export declare function requestFailure(cause: unknown, target: string | URL, label?: string): BilibiliError;
+/** Abort-aware delay helper; rejects immediately with `signal.reason` when aborted. */
+export declare function sleep(ms: number, signal?: AbortSignal): Promise<void>;
 /**
  * Execute one idempotent GET with a per-attempt timeout and one short backoff
  * retry on transient socket failures. Caller cancellation aborts immediately.
@@ -135,4 +160,16 @@ export declare class TtlLruCache<K, V> {
 export declare class KeyedCoalescedTasks<K, V> {
     private readonly tasks;
     run(key: K, factory: (signal: AbortSignal) => Promise<V>, signal?: AbortSignal): Promise<V>;
+}
+/**
+ * Bounded FIFO async semaphore with AbortSignal-aware queueing so cancelled
+ * waiters leave the queue cleanly without leaking concurrency slots.
+ */
+export declare class AsyncSemaphore {
+    private readonly max;
+    private active;
+    private readonly waiters;
+    constructor(max: number);
+    get inUse(): number;
+    acquire(signal?: AbortSignal): Promise<() => void>;
 }

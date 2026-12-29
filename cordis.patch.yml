@@ -13,6 +13,12 @@
         # cookieFile: ~/.dsh/bilibili-sessdata.txt
         # 可选：B 站 SESSDATA 登录凭证的环境变量名；留空则匿名
         cookieEnv: BILIBILI_SESSDATA
+        # 可选：登录凭据挂载范围：minimal（默认，/nav、/videoshot 严格匿名，/view 与弹幕匿名优先）或 all（标准接口均携带）
+        # credentialScope: minimal
+        # 可选：API 请求最小发送间隔（毫秒，默认 0 不限速；高频检索可设为 300-1000）
+        # minRequestIntervalMs: 0
+        # 可选：命中 HTTP 412/429 或风控后对后续 API 请求施加的冷却时间（毫秒，默认 1500；0 关闭）
+        # riskCooldownMs: 1500
         # 可选：持久化非敏感匿名握手状态（WBI 密钥 + buvid3 等白名单匿名 Cookie，绝不存 SESSDATA）的文件路径；默认关闭
         # stateFile: ~/.dsh/bilibili-state.json
         # 可选：bilibili_frames extract 模式使用的 ffmpeg 可执行路径（缺省读 BILI_FFMPEG，再回落 PATH）

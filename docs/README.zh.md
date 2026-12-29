@@ -23,7 +23,7 @@
 
 > 非官方社区插件，与 DeepSeek、哔哩哔哩官方均无关。
 >
-> **Harness 兼容性**：**0.5.3** 已针对 **DeepSeek Harness 0.4.0-rc.1**（`@deepseek-ai/cordis@4.3.0`、`@deepseek-ai/schemastery@3.21.0`）完成全量类型检查（含 `tests/`）与 83 项离线测试，并声明 `engines.dsh: ">=0.1.0-0 <0.5.0-0"` 覆盖 0.1.0–0.4.x 范围；**0.5.2** 已在 **0.4.0-rc.1 桌面端（PTC 模式）** 完成全部 7 工具端到端实机验证，早期版本已在 **0.2.2-rc.5**、**0.2.0-rc.2**、**0.1.7-rc.2** 与 **0.1.6-alpha.2** 上实机验证。版本对照见[兼容性](#兼容性)。
+> **Harness 兼容性**：**0.5.4** 已针对 **DeepSeek Harness 0.4.0-rc.1**（`@deepseek-ai/cordis@4.3.0`、`@deepseek-ai/schemastery@3.21.0`）完成全量类型检查（含 `tests/`）、93 项离线测试与 **Desktop 桌面端全部 7 工具真网端到端实机验证**，并声明 `engines.dsh: ">=0.1.0-0 <0.5.0-0"` 覆盖 0.1.0–0.4.x 范围。版本对照见[兼容性](#兼容性)。
 
 ## 安装
 
@@ -59,18 +59,21 @@ BILIBILI_SESSDATA=<你的裸 token>
 > 注意：`$DSH_HOME/.env` 会注入整个 DSH 服务端进程环境，同进程内的其它插件或未隔离的 Shell 工具都能读取 `BILIBILI_SESSDATA`（本插件自身启动 `ffmpeg` 子进程时已通过最小白名单剥离该变量）。重视隔离时优先使用独立 `cookieFile`。
 
 不配置时只返回公开可见的字幕轨；需要登录的字幕以结构化错误码 `BILIBILI_LOGIN_REQUIRED` 失败。
-裸 token 即可 —— 插件会自己补 `SESSDATA=` 前缀。
+裸 token 即可 —— 插件会自己补 `SESSDATA=` 前缀（兼容末尾带 Base64 `=` 填充的 token）。对于高频或风控敏感场景，也可以在 `cookieFile` 中存放同一浏览器会话导出的 `buvid3=...; SESSDATA=...`（勿附带具备写权限的 `bili_jct`），避免触发风控重引导后用新匿名 `buvid3` 混拼原有登录态。
 
 ## 配置
 
 | 键 | 默认 | 含义 |
 |---|---|---|
-| `baseUrl` | `https://api.bilibili.com` | API 主机。 |
+| `baseUrl` | `https://api.bilibili.com` | API 主机（须为 `http(s)` 且不得含查询串或内嵌凭据）。 |
 | `allowedMediaHosts` | — | 可选的额外信任媒体/CDN 域名后缀列表（自动规范化前导 `*.`/`.`，拒绝单段 TLD 与 IP 字面量；用于反代改写或海外非 `mirrorakam` 节点）。 |
 | `cookie` | — | 字面量 SESSDATA（secret；优先用 `cookieFile` 或 `cookieEnv`）。 |
 | `cookieFile` | — | 存放裸 SESSDATA token 或完整 Cookie 头的文件（推荐，建议 `chmod 600`；支持前导 `~/` 展开并忽略空行与 `#` 注释）；每次请求重新读取，换 token 不用重启。优先于 `cookieEnv`；文件不可读时回落。 |
 | `cookieEnv` | `BILIBILI_SESSDATA` | 存放可选 SESSDATA token 的环境变量名。 |
-| `stateFile` | — | 可选文件路径（支持前导 `~/` 展开）：以 `0o600` 权限异步持久化非敏感匿名握手状态（WBI 密钥与 `buvid3` 等白名单匿名 Cookie，保留原始 Cookie 时间戳不滑动续期并在触发风控时自动清除磁盘旧指纹，绝不存 `SESSDATA`）；默认关闭。 |
+| `credentialScope` | `minimal` | 控制可选 `SESSDATA` 的挂载范围：`minimal` 下 `/nav` 与 `/videoshot` 严格匿名、`/view` 与弹幕匿名优先（`/view` 遇 `-101` 自动升阶重试一次），`subtitles`/`playurl`/`comments`/`search` 按需携带；`all` 下标准 API 均携带（`/nav` 与 `/videoshot` 除外）。 |
+| `minRequestIntervalMs` | `0` | 可选的 API 请求最小发送间隔（毫秒；`0` 不限速，高频检索可设为 `300`–`1000`）。 |
+| `riskCooldownMs` | `1500` | 命中 HTTP 412/429 或风控后对后续 API 请求施加的冷却时间（毫秒；`0` 关闭）。 |
+| `stateFile` | — | 可选文件路径（支持前导 `~/` 展开）：异步持久化非敏感匿名握手状态（WBI 密钥与 `buvid3` 等白名单匿名 Cookie；POSIX 下以 `0o600` 写入，Windows 上需依赖个人用户目录的默认 NTFS ACL 隔离；保留原始 Cookie 时间戳不滑动续期并在触发风控时自动清除磁盘旧指纹，绝不存 `SESSDATA`）；默认关闭。 |
 | `ffmpegPath` | — | `bilibili_frames` extract 模式用的 ffmpeg（绝对路径、`~/` 路径或 PATH 名）。缺省读 `BILI_FFMPEG`，再回落 PATH 上的 `ffmpeg`。 |
 | `userAgent` | Chrome 142 桌面 UA | User-Agent 头。 |
 | `requestTimeoutMs` | `30000` | 单请求超时，毫秒。 |
@@ -148,13 +151,13 @@ cp -r node_modules/dsh-plugin-bilibili/skills/* ~/.dsh/skills/
 
 - cookie 只从显式字面量配置、热读取的 `cookieFile` 或配置的环境变量（`cookieEnv`）读取，绝不进入日志或工具输出。
 - 所有 API 与 CDN 请求均设置 `redirect: 'manual'` 拒绝重定向，cookie 不可能被转发到其他源；仅 `b23.tv` / `bili2233.cn` 分享短链展开会在**不携带任何凭据**的前提下，于官方域名白名单（`b23.tv`、`bili2233.cn`、`*.bilibili.com`）内安全跟踪跳转，并自动将官方域名内的明文 `http:` 跳转升级为 `https:`。
-- cookie 只会在 HTTPS 或本地回环地址（`localhost` / `127.0.0.0/8` / `::1`）上发送给配置的 API 主机（默认 `api.bilibili.com`），绝不通过非回环明文 HTTP 外泄；字幕与图片 CDN 下载不携带 cookie。
+- cookie 只会在 HTTPS 或本地回环地址（`localhost` / `127.0.0.0/8` / `::1`）上发送给配置的 API 主机（默认 `api.bilibili.com`），绝不通过非回环明文 HTTP 外泄；字幕与图片 CDN 下载不携带 cookie。默认双通道模式（`credentialScope: "minimal"`）下 `/nav` 与 `/videoshot` 严格匿名、`/view` 与 30 分片弹幕匿名优先（`/view` 遇 `-101` 自动带 `SESSDATA` 重试一次），弹幕分片遇 412/429/TLS/重定向立即熔断，并可通过 `minRequestIntervalMs` 与 `riskCooldownMs` 抑制高频突发与风控连击。
 - 字幕、封面/雪碧图与视频流 URL 均受 HTTPS 与官方媒体 CDN 域名白名单校验（`assertAllowedMediaUrl`，仅内置放行 B 站专属后缀及海外 `*-mirrorakam.akamaized.net` 节点，拒绝任意第三方 `*.akamaized.net`、IP 字面量、私网/回环主机、非默认 `http:` 端口与内嵌凭据，自动将白名单内默认端口的 `http:` 链接规范升级为 `https:`，并支持经规范化校验的 `allowedMediaHosts` 放行自建反代或其他海外节点）；API（20 MiB）、图片（16 MiB）与字幕（10 MiB）响应实施流式字节上限，超限时立即取消底层流防 OOM。
 - 外部 `ffmpeg` 子进程采用最小系统环境变量白名单（`buildMinimalSubprocessEnv`），自动剔除 `NODE_OPTIONS` 与 `BILIBILI_SESSDATA` 等敏感凭据。
-- 可选 `stateFile` 以 `0o600` 权限按 `baseUrl` 隔离持久化非敏感 WBI 密钥与白名单匿名 Cookie（`buvid3` 等），保留原始捕获时间戳防止 24h TTL 被滑动续期并在风控时清除磁盘旧指纹，绝不落盘 `SESSDATA` 等登录凭据。
+- 可选 `stateFile` 以独占临时文件（`flag: 'wx'`；POSIX 下 `0o600`，Windows 上依赖用户目录默认 NTFS ACL）按 URL 规范化后的 `baseUrl` 隔离持久化非敏感 WBI 密钥与白名单匿名 Cookie（`buvid3` 等），首读与异步删盘严格串行化，保留原始捕获时间戳防止 24h TTL 被滑动续期并在风控时清除磁盘旧指纹，绝不落盘 `SESSDATA` 等登录凭据。
 - 不可信 UGC 防注入边界：系统提示词、`SKILL.md` 与搜索标题/视频元数据与简介/字幕/弹幕/评论及 `bilibili_frames` 信封（覆盖视频画面、封面与雪碧图内渲染文字）均显式标明第三方内容为不可信数据，防止间接提示词注入。
 - 直链会话留痕提醒：配置 `SESSDATA` 后，`bilibili_playurl` 返回的时效签名 MP4 直链会进入对话上下文与会话历史（不含 `SESSDATA` 本身，但可能含账户关联签名参数），勿随意分享至非信任场景。
-- 不持久化下载视频与音频（`bilibili_frames` 的 `extract` 模式会依次尝试通过媒体白名单的 `[url, ...backup_url]` 候选链，流式下载 480P mp4——超 100MB 时自动回退尝试 360P——到临时目录供 ffmpeg 抽帧，实时强制执行 100MB 字节上限，随后在 `finally` 中删除）。
+- 不持久化下载视频与音频（`bilibili_frames` 的 `extract` 模式将单实例并发下载与 `ffmpeg` 抽帧均限制在 2 路并对同 `(bvid, cid)` 并发请求去重复用同一临时 MP4；依次尝试通过媒体白名单的 `[url, ...backup_url]` 候选链，流式下载 480P mp4——超 100MB 时自动回退尝试 360P——到临时目录供 ffmpeg 抽帧，实时强制执行 100MB 字节上限，随后在 `finally` 中删除）。
 
 ## 开发
 
@@ -162,7 +165,7 @@ cp -r node_modules/dsh-plugin-bilibili/skills/* ~/.dsh/skills/
 
 ```sh
 npm ci
-npm test          # 83 项，完全离线（HTTP 全部 mock）
+npm test          # 93 项，完全离线（HTTP mock + 本地回环）
 npm run typecheck # 针对已发布的 DeepSeek Harness 包执行（含 src/ 与 tests/）
 npm run build
 ```
@@ -180,6 +183,7 @@ npm run build
 
 | 插件版本 | DeepSeek Harness | 说明 |
 |---|---|---|
+| 0.5.4 | **0.4.0-rc.1**（**桌面端 7 工具全绿实机验证** + 93 项离线测试）；`engines.dsh`: `0.1.0–0.4.x` | 根治 Protobuf `skipField` `+=` 求值顺序失步、`HTTP 304` 弹幕空分片误拒（`isRedirectStatus`）、`frames.ts` `page=1`/`cid=0` 兜底（复用 `resolveVideoPageTarget`）与 `stateFile` 读盘竞态；新增弹幕 412/429/TLS/重定向熔断、真 0 弹幕缓存与匿名权重裁剪 `list.so` 补全；上线 `credentialScope`（`minimal`/`all`）、取消安全 `minRequestIntervalMs`/`riskCooldownMs` 限流冷却、兼容 `_uuid`/尾随 `=` 的 `isCookieHeaderFormat`、分场景 `api`/`navigate`/`media` 请求头（自定义 UA 不发冲突 `sec-ch-ua*`）、`bilibili_frames` 2 路并发上限 + 同视频下载去重 + 全 PCDN `BILIBILI_FRAMES_UNAVAILABLE`、URL 优先与严格重定向目标解析、脱敏 `validateApiBaseUrl`、单遍 XML 解码、弹幕换行折叠、`playurl` 浏览器 `User-Agent` 提示、关闭 `sourceMap` 清除悬空引用、`ci.yml` `contents: read` 与 `engines.node: ">=24.0.0"`（共 93 项单测；全部 7 工具已在 DSH `0.4.0-rc.1` 真网实机通过）。 |
 | 0.5.3 | **0.4.0-rc.1**（离线验证；0.5.2 已在桌面端 PTC 模式实机验证）；`engines.dsh`: `0.1.0–0.4.x` | 贯通 `cookieFile`/`stateFile`/`ffmpegPath` 前导 `~/` 展开；修复 `bilibili_frames` 60s `downloadTimeoutMs` 被 30s 覆盖、`AV1` 标题劫持短链、`mapSearchData` `review`/`video_review` 与 `mapComment` 字符串 `member.mid` 错配、`videoshot` 哨兵 `0`、Proto3 `t=0s` 弹幕丢弃与评论时间戳溢出；收窄 `akamaized.net` 为 `*-mirrorakam.akamaized.net` 并强校验 `allowedMediaHosts`；加固 `stateFile` 精确时间戳、风控磁盘清除、`anonStateEpoch` 与校验后捕获 Cookie、`v_voucher`/`-799`/`-509`/HTTP 429 风控归类、`/nav` 仅放行 `-101`、分数 `ffmpeg` fps + `maxImages` 钳制 + `image/png` 预检 + `SIGKILL` 升级、CommonMark 链接转义与视觉 UGC 防注入；排除 npm 包内悬空 `*.map` 并在 Release CI 增加 Tag/版本一致性门禁（共 83 项单测）。 |
 | 0.5.2 | **0.4.0-rc.1**（**桌面端 PTC 模式实机验证通过** + 离线验证）；`engines.dsh`: `0.1.0–0.4.x` | 修复真网媒体兼容问题（`assertAllowedMediaUrl` 对白名单内默认端口 `http:` 自动升 `https:`、`urlOf` 规范化 `//` 封面、`playurl` 解析 `backup_url` 并在 `downloadExtractStream` 候选链回退、`-101` 移除未实现的 `BILIBILI_COOKIE_FILE`）；配置层暴露并贯通 `allowedMediaHosts` 反代白名单；补齐系统提示词/`SKILL.md`/UGC 输出的不可信第三方数据防间接提示词注入边界与 `playurl` 会话留痕提示；收紧 `stateFile` 为 `0o600`、默认 UA/`sec-ch-ua` 升级至 Chrome 142，并在 CI/Release 增加 `lib/` 防漂移门禁（共 73 项单测；全部 7 工具已在 DSH `0.4.0-rc.1` 实机通过）。 |
 | 0.5.1 | **0.4.0-rc.1**（离线验证）；`engines.dsh`: `0.1.0–0.4.x` | 将 `MessageSourceMap` 模块合并迁移至 `@deepseek-ai/dsh-llm/types` 并升级 `devDependencies`/锁文件至 `@deepseek-ai/*@0.4.0-rc.1`、`cordis@~4.3.0`、`schemastery@~3.21.0`；加固媒体/字幕/视频流 CDN SSRF 白名单（`assertAllowedMediaUrl`）、流式响应字节上限（API 20 MiB / 图片 16 MiB / 字幕 10 MiB）、非回环明文 HTTP 剥离凭据（`isCredentialSafeUrl`）、短链官方域内 `http:` 升级 `https:`、`danmakuCache` 凭据隔离及 `ffmpeg` 最小环境变量白名单（`buildMinimalSubprocessEnv`）（共 70 项单测）。 |
@@ -199,7 +203,7 @@ npm run build
 | 0.2.0–0.2.1 | 0.1.0 – 0.1.6 | `bilibili_playurl` 与 `bilibili_frames` 在这一段落地。 |
 | 0.1.x | 0.1.0 线 | 只有 `bilibili_search` / `bilibili_video` / `bilibili_subtitles`。 |
 
-typecheck（覆盖 `src/` 与 `tests/`）、build 与全部 83 项离线测试针对 `@deepseek-ai/*@0.4.0-rc.1` 通过（0.5.2 基线已在 DeepSeek Harness 桌面端 `0.4.0-rc.1` 完成全部 7 工具端到端实机验证）。
+typecheck（覆盖 `src/` 与 `tests/`）、build 与全部 93 项离线测试针对 `@deepseek-ai/*@0.4.0-rc.1` 通过，且全部 7 个工具已在 DeepSeek Harness 桌面端 `0.4.0-rc.1` 完成真网端到端实机验证。
 
 ## 许可证
 

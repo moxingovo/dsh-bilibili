@@ -171,6 +171,8 @@ export declare function parseSubtitleArgs(args: {
 };
 /**
  * Bound the transcript at the value level without splitting UTF-16 surrogate pairs.
+ * When `maxChars === 1` starts on a surrogate pair, includes the trailing low
+ * surrogate so offset continuation always makes forward progress.
  */
 export declare function boundTranscript(transcript: string, maxChars: number): {
     transcript: string;

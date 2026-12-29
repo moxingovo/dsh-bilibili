@@ -33,6 +33,17 @@ export declare function mapSearchData(data: unknown, page: number, pageSize: num
  * @returns the normalized metadata.
  */
 export declare function mapVideoData(data: unknown, bvid: string): BilibiliVideoDetail;
+/**
+ * Resolve one target multi-part video page's `(cid, duration)`:
+ * explicit `cid` wins, then 1-based `page` (falling back to `detail.cid` when
+ * a risk-trimmed `pages[0].cid` is `0` or `pages` is empty for `page === 1`,
+ * and falling back to `detail.duration` when a single-part duration is `0`),
+ * else P1 defaults.
+ */
+export declare function resolveVideoPageTarget(detail: BilibiliVideoDetail, cid?: number, page?: number): {
+    readonly cid: number;
+    readonly duration: number;
+};
 /** Map a playurl payload into the normalized direct-URL result (including deduplicated backup_url fallbacks). */
 export declare function mapPlayUrlData(data: unknown, bvid: string, cid: number): BilibiliPlayUrlResult;
 /** Map `/x/player/videoshot` payload into sprite URLs, grid dimensions, and frame timestamps. */
@@ -82,7 +93,7 @@ export declare function hasRiskControlVoucher(data: unknown): boolean;
  * @returns the resolved pair stamped for TTL reuse.
  */
 export declare function wbiKeysFromData(data: unknown, fetchedAt: number): WbiKeyPair;
-/** Decode the minimal XML entities bilibili emits inside danmaku text. */
+/** Decode the minimal XML entities bilibili emits inside danmaku text in a single pass (no double-decoding). */
 export declare function decodeXmlEntities(value: string): string;
 /**
  * Parse the danmaku XML list into time-ordered entries.

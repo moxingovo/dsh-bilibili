@@ -9,15 +9,19 @@ export declare function clearShortLinkCache(): void;
 /** Deterministically convert a numeric aid (av number) into its canonical BV1... id. */
 export declare function avToBv(aid: number | bigint): string;
 /**
- * Extract a BV id from arbitrary share text, or convert an explicit
- * `bilibili.com/video/av<id>` URL or bare `av<id>` input.
+ * Extract a BV id from arbitrary share text, prioritizing explicit
+ * `bilibili.com/video/BV...` / `bilibili.com/video/av<id>` URLs over free-text
+ * BV tokens inside titles, then falling back to free-text BV or bare `av<id>`.
  * Plain text tokens such as "AV1" inside a share title are deliberately ignored.
  */
 export declare function extractBvid(text: string): string | undefined;
 /**
  * Resolve any accepted video reference to a canonical BV id.
  *
- * Accepted: `BV...`, `av<digits>`, `https://www.bilibili.com/video/BV...|av...`,
- * share text containing any of them, or `b23.tv/<code>` / `bili2233.cn/<code>`.
+ * Priority order:
+ * 1. Explicit `bilibili.com/video/BV...|av...` URL;
+ * 2. Official short link (`b23.tv/<code>` / `bili2233.cn/<code>`), so a BV id
+ *    mentioned inside a share title never hijacks the real target short link;
+ * 3. Free-text `BV...` or bare `av<digits>`.
  */
 export declare function resolveBvidInput(input: string, signal?: AbortSignal, userAgent?: string): Promise<string>;

@@ -1,14 +1,16 @@
 /** dsh-bilibili plugin tests against the published @deepseek-ai peer deps. */
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { deflateRawSync } from 'node:zlib'
 import { Context } from '@deepseek-ai/cordis'
 import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ToolDefinition, ToolRegistry } from '@deepseek-ai/dsh-tools'
 import { NativeToolRegistry, ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { BilibiliOfficialProvider, BILIBILI_API_RESPONSE_MAX_BYTES, BILIBILI_BROWSER_HEADERS, BILIBILI_DEFAULT_USER_AGENT, BILIBILI_IMAGE_MAX_BYTES, BILIBILI_SUBTITLE_MAX_BYTES, TtlLruCache, assertAllowedMediaUrl, browserHeaders, buildApiUrl, decodeXmlEntities, expandHomePath, hasRiskControlVoucher, isCredentialSafeUrl, mapComment, mapCommentRepliesData, mapCommentsData, mapPlayUrlData, mapSearchData, mapVideoData, mapVideoshotData, normalizeAllowedMediaHost, parseDanmakuSegment, parseDanmakuXml, parseSubtitleCues, parseViewPoints, previewPicOf, selectSubtitleTrack, subtitleTracks } from '../src/provider.ts'
+import { AsyncSemaphore, BilibiliOfficialProvider, BILIBILI_API_RESPONSE_MAX_BYTES, BILIBILI_BROWSER_HEADERS, BILIBILI_DEFAULT_USER_AGENT, BILIBILI_IMAGE_MAX_BYTES, BILIBILI_SUBTITLE_MAX_BYTES, TtlLruCache, assertAllowedMediaUrl, browserHeaders, buildApiUrl, decodeXmlEntities, expandHomePath, hasRiskControlVoucher, isCookieHeaderFormat, isCredentialSafeUrl, isRedirectStatus, mapComment, mapCommentRepliesData, mapCommentsData, mapPlayUrlData, mapSearchData, mapVideoData, mapVideoshotData, normalizeAllowedMediaHost, normalizeBaseUrlHostKey, parseDanmakuSegment, parseDanmakuXml, parseSubtitleCues, parseViewPoints, previewPicOf, resolveVideoPageTarget, selectSubtitleTrack, subtitleTracks, validateApiBaseUrl } from '../src/provider.ts'
 import { wbiKeysFromData } from '../src/parsers.ts'
 import { avToBv, clearShortLinkCache, extractBvid, resolveBvidInput } from '../src/links.ts'
 import { wbiSign } from '../src/wbi.ts'
@@ -174,7 +176,7 @@ describe('formatting', () => {
 describe('provider request handling', () => {
   it('wraps a bare token as SESSDATA and scopes the cookie to the API host', async () => {
     const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse({ code: 0, message: '', data: {} }))
-    await new BilibiliOfficialProvider({ cookie: 'bare-token' }).video({ bvid: 'BV1GJ411x7h7' })
+    await new BilibiliOfficialProvider({ cookie: 'bare-token', credentialScope: 'all' }).video({ bvid: 'BV1GJ411x7h7' })
     const url = spy.mock.calls[0]?.[0]
     const init = spy.mock.calls[0]?.[1] as RequestInit
     expect(String(url)).toContain('api.bilibili.com')
@@ -211,7 +213,7 @@ describe('provider request handling', () => {
 
   it('passes a full cookie header through unchanged', async () => {
     const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse({ code: 0, message: '', data: {} }))
-    await new BilibiliOfficialProvider({ cookie: 'SESSDATA=abc; bili_jct=xyz' }).video({ bvid: 'BV1GJ411x7h7' })
+    await new BilibiliOfficialProvider({ cookie: 'SESSDATA=abc; bili_jct=xyz', credentialScope: 'all' }).video({ bvid: 'BV1GJ411x7h7' })
     const init = spy.mock.calls[0]?.[1] as RequestInit
     expect((init.headers as Record<string, string>).cookie).toBe('SESSDATA=abc; bili_jct=xyz')
   })
@@ -452,14 +454,21 @@ describe('playurl and frames', () => {
 })
 
 describe('browser headers', () => {
-  it('sends the full browser header set instead of only a user agent', () => {
-    const headers = browserHeaders('ua')
-    expect(headers['user-agent']).toBe('ua')
+  it('sends the full browser header set for the default UA and omits contradictory client hints for custom UAs', () => {
+    const headers = browserHeaders(BILIBILI_DEFAULT_USER_AGENT)
+    expect(headers['user-agent']).toBe(BILIBILI_DEFAULT_USER_AGENT)
     expect(headers.referer).toBe('https://www.bilibili.com/')
     expect(headers.origin).toBe('https://www.bilibili.com')
     expect(headers['accept-language']).toContain('zh-CN')
     expect(headers['sec-ch-ua']).toContain('Chromium')
     expect(headers['sec-fetch-site']).toBe('same-site')
+
+    const custom = browserHeaders('Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:136.0) Gecko/20100101 Firefox/136.0')
+    expect(custom['user-agent']).toContain('Firefox/136.0')
+    expect(custom.referer).toBe('https://www.bilibili.com/')
+    expect(custom['sec-ch-ua']).toBeUndefined()
+    expect(custom['sec-ch-ua-platform']).toBeUndefined()
+    expect(custom['sec-ch-ua-mobile']).toBeUndefined()
   })
 
   it('merges per-call headers without mutating the shared set', () => {
@@ -484,7 +493,7 @@ describe('cookie sources', () => {
       const file = join(dir, 'sessdata.txt')
       writeFileSync(file, 'first-token\n')
       const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse({ code: 0, message: '', data: {} }))
-      const provider = new BilibiliOfficialProvider({ cookieFile: file })
+      const provider = new BilibiliOfficialProvider({ cookieFile: file, credentialScope: 'all' })
       await provider.video({ bvid: 'BV1GJ411x7h7' })
       writeFileSync(file, 'second-token\n')
       await provider.video({ bvid: 'BV1GJ411x7h7' })
@@ -504,9 +513,9 @@ describe('cookie sources', () => {
     process.env.DSH_BILI_TEST_ENV = 'from-env'
     try {
       const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse({ code: 0, message: '', data: {} }))
-      await new BilibiliOfficialProvider({ cookie: 'from-literal', cookieFile: file, cookieEnv: 'DSH_BILI_TEST_ENV' }).video({ bvid: 'BV1GJ411x7h7' })
-      await new BilibiliOfficialProvider({ cookieFile: file, cookieEnv: 'DSH_BILI_TEST_ENV' }).video({ bvid: 'BV1GJ411x7h7' })
-      await new BilibiliOfficialProvider({ cookieFile: join(dir, 'missing.txt'), cookieEnv: 'DSH_BILI_TEST_ENV' }).video({ bvid: 'BV1GJ411x7h7' })
+      await new BilibiliOfficialProvider({ cookie: 'from-literal', cookieFile: file, cookieEnv: 'DSH_BILI_TEST_ENV', credentialScope: 'all' }).video({ bvid: 'BV1GJ411x7h7' })
+      await new BilibiliOfficialProvider({ cookieFile: file, cookieEnv: 'DSH_BILI_TEST_ENV', credentialScope: 'all' }).video({ bvid: 'BV1GJ411x7h7' })
+      await new BilibiliOfficialProvider({ cookieFile: join(dir, 'missing.txt'), cookieEnv: 'DSH_BILI_TEST_ENV', credentialScope: 'all' }).video({ bvid: 'BV1GJ411x7h7' })
       const cookies = spy.mock.calls.map(call => ((call[1] as RequestInit).headers as Record<string, string>).cookie)
       expect(cookies).toEqual(['SESSDATA=from-literal', 'SESSDATA=from-file', 'SESSDATA=from-env'])
     } finally {
@@ -1117,7 +1126,10 @@ describe('v0.4.3 audit regressions', () => {
     }
     const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8')) as {
       version?: string
-      packages?: Record<string, { version?: string; engines?: { dsh?: string }; peerDependencies?: Record<string, string> }>
+      packages?: Record<string, { version?: string; engines?: { dsh?: string; node?: string }; peerDependencies?: Record<string, string> }>
+    }
+    const tsconfig = JSON.parse(readFileSync(join(root, 'tsconfig.json'), 'utf8')) as {
+      compilerOptions?: { sourceMap?: boolean }
     }
     const changelog = readFileSync(join(root, 'CHANGELOG.md'), 'utf8')
     const skill = readFileSync(join(root, 'skills', 'plugin-tool-bilibili', 'SKILL.md'), 'utf8')
@@ -1132,7 +1144,16 @@ describe('v0.4.3 audit regressions', () => {
     expect(lock.packages?.['']?.version).toBe(pkg.version)
     expect(pkg.engines?.dsh).toContain('<0.5.0-0')
     expect(lock.packages?.['']?.engines?.dsh).toBe(pkg.engines?.dsh)
-    expect(pkg.engines?.node).toBeDefined()
+    expect(pkg.engines?.node).toBe('>=24.0.0')
+    expect(lock.packages?.['']?.engines?.node).toBe('>=24.0.0')
+    expect(tsconfig.compilerOptions?.sourceMap).toBe(false)
+    const libFiles = readdirSync(join(root, 'lib'))
+    expect(libFiles.filter(name => name.endsWith('.map'))).toEqual([])
+    for (const jsFile of libFiles.filter(name => name.endsWith('.js'))) {
+      expect(readFileSync(join(root, 'lib', jsFile), 'utf8')).not.toContain('sourceMappingURL=')
+    }
+    expect(ciYml).toContain('permissions:')
+    expect(ciYml).toContain('contents: read')
     for (const dep of ['@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-system-prompt', '@deepseek-ai/dsh-attachment', '@deepseek-ai/dsh-llm']) {
       expect(pkg.peerDependencies?.[dep]).toContain('<0.5.0-0')
       expect(pkg.peerDependencies?.[dep]).toContain('>=0.4.0-0')
@@ -1155,6 +1176,12 @@ describe('v0.4.3 audit regressions', () => {
     expect(readmeZh).toContain('stateFile')
     expect(readmeEn).toContain('allowedMediaHosts')
     expect(readmeZh).toContain('allowedMediaHosts')
+    expect(readmeEn).toContain('credentialScope')
+    expect(readmeZh).toContain('credentialScope')
+    expect(readmeEn).toContain('minRequestIntervalMs')
+    expect(readmeZh).toContain('minRequestIntervalMs')
+    expect(readmeEn).toContain('riskCooldownMs')
+    expect(readmeZh).toContain('riskCooldownMs')
     expect(Buffer.byteLength(skill, 'utf8')).toBeLessThan(1500)
     expect(readmeEn).toContain(pkg.version)
     expect(readmeZh).toContain(pkg.version)
@@ -1460,7 +1487,7 @@ describe('v0.4.7 audit regressions', () => {
     process.env.DSH_BILI_TRIM_TEST = '  trimmed-env-cookie  '
     try {
       const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse({ code: 0, message: '', data: {} }))
-      await new BilibiliOfficialProvider({ cookieEnv: '  DSH_BILI_TRIM_TEST  ' }).video({ bvid: 'BV1GJ411x7h7' })
+      await new BilibiliOfficialProvider({ cookieEnv: '  DSH_BILI_TRIM_TEST  ', credentialScope: 'all' }).video({ bvid: 'BV1GJ411x7h7' })
       expect((spy.mock.calls[0]?.[1]?.headers as Record<string, string>).cookie).toBe('SESSDATA=trimmed-env-cookie')
     } finally {
       delete process.env.DSH_BILI_TRIM_TEST
@@ -2087,9 +2114,9 @@ describe('security hardening and rc.1 regressions', () => {
       return jsonResponse({ code: 0, message: '', data: { aid: 1, cid: 2, title: 'T', duration: 10, pages: [{ cid: 2, page: 1, part: 'P1', duration: 10 }] } })
     })
 
-    const plainRemote = new BilibiliOfficialProvider({ baseUrl: 'http://proxy.example.com', cookie: 'secret-token' })
+    const plainRemote = new BilibiliOfficialProvider({ baseUrl: 'http://proxy.example.com', cookie: 'secret-token', credentialScope: 'all' })
     await plainRemote.video({ bvid: 'BV1GJ411x7h7' })
-    const plainLoopback = new BilibiliOfficialProvider({ baseUrl: 'http://127.0.0.1:18080', cookie: 'secret-token' })
+    const plainLoopback = new BilibiliOfficialProvider({ baseUrl: 'http://127.0.0.1:18080', cookie: 'secret-token', credentialScope: 'all' })
     await plainLoopback.video({ bvid: 'BV1GJ411x7h7' })
 
     expect(seenCookies[0]).toBeUndefined()
@@ -2133,7 +2160,7 @@ describe('security hardening and rc.1 regressions', () => {
       }
       throw new Error('unexpected url: ' + u)
     })
-    const provider = new BilibiliOfficialProvider({ cookieResolver: () => activeCookie })
+    const provider = new BilibiliOfficialProvider({ cookieResolver: () => activeCookie, credentialScope: 'all' })
     const first = await provider.danmaku({ bvid: 'BV1GJ411x7h7', cid: 99 })
     const firstCached = await provider.danmaku({ bvid: 'BV1GJ411x7h7', cid: 99 })
     activeCookie = 'user-b'
@@ -2388,6 +2415,8 @@ describe('security hardening and rc.1 regressions', () => {
 
     const playText = formatPlayUrlOutput('https://upos.bilivideo.com/v.mp4', 64, 1024)
     expect(playText).toContain('SESSDATA')
+    expect(playText).toContain('Referer: https://www.bilibili.com/')
+    expect(playText).toContain('User-Agent')
 
     const ctx = await createTestContext()
     await (ctx.plugin(plugin, {})).await()
@@ -3147,10 +3176,13 @@ describe('security hardening and rc.1 regressions', () => {
       vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ code: 429, message: 'Too Many Requests' }), { status: 429, headers: { 'content-type': 'application/json' } }))
       await expect(new BilibiliOfficialProvider().video({ bvid: 'BV1GJ411x7h7' })).rejects.toMatchObject({ code: 'BILIBILI_RISK_CONTROL' })
 
-      // fetchBinary 412 alone clears buvid3 even when XML fallback succeeds; fetchText 412 throws BILIBILI_RISK_CONTROL (-412) and clears buvid3.
+      // fetchBinary 412 trips danmaku circuit breaker immediately (clears buvid3, skips list.so);
+      // non-fatal 500 falls back to list.so where fetchText 412/429 throw BILIBILI_RISK_CONTROL and 412 clears buvid3.
       vi.restoreAllMocks()
       let dmBootstraps = 0
+      let segStatus = 412
       let listStatus = 200
+      let listHits = 0
       vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
         const u = String(input)
         if (u.includes('www.bilibili.com')) {
@@ -3160,22 +3192,30 @@ describe('security hardening and rc.1 regressions', () => {
         if (u.includes('/x/web-interface/view')) {
           return jsonResponse({ code: 0, message: '', data: { aid: 1, cid: 10, title: 'DM', duration: 60, pages: [{ cid: 10, page: 1, part: 'P1', duration: 60 }] } })
         }
-        if (u.includes('/x/v2/dm/web/seg.so')) return new Response('risk', { status: 412 })
+        if (u.includes('/x/v2/dm/web/seg.so')) return new Response('err', { status: segStatus })
         if (u.includes('/x/v1/dm/list.so')) {
+          listHits++
           if (listStatus === 200) return new Response('<i><d p="1,1,25,16777215,0,0,a,1">ok</d></i>', { status: 200 })
           return new Response('risk', { status: listStatus })
         }
         throw new Error('unexpected url: ' + u)
       })
-      const pDm412 = new BilibiliOfficialProvider()
+      const pDm412 = new BilibiliOfficialProvider({ riskCooldownMs: 0 })
+      await expect(pDm412.danmaku({ bvid: 'BV1GJ411x7h7' })).rejects.toMatchObject({ code: 'BILIBILI_RISK_CONTROL', bilibiliCode: -412 })
+      expect(dmBootstraps).toBe(1)
+      expect(listHits).toBe(0)
+      // Because fetchBinary received HTTP 412, buvid3 was invalidated and next danmaku triggers a fresh bootstrap.
+      segStatus = 500
+      listStatus = 200
       const dmFallbackOk = await pDm412.danmaku({ bvid: 'BV1GJ411x7h7' })
       expect(dmFallbackOk.entries).toHaveLength(1)
-      expect(dmBootstraps).toBe(1)
-      // Because fetchBinary received HTTP 412, buvid3 was invalidated and next danmaku triggers a fresh bootstrap.
+      expect(dmFallbackOk.incomplete).toBe(true)
+      expect(dmBootstraps).toBe(2)
+      expect(listHits).toBe(1)
+      // And fetchText HTTP 412 also invalidates buvid3, causing a third bootstrap on the next call.
       listStatus = 412
       await expect(pDm412.danmaku({ bvid: 'BV1GJ411x7h7' })).rejects.toMatchObject({ code: 'BILIBILI_RISK_CONTROL', bilibiliCode: -412 })
       expect(dmBootstraps).toBe(2)
-      // And fetchText HTTP 412 also invalidated buvid3, causing a third bootstrap on the next call.
       listStatus = 429
       await expect(pDm412.danmaku({ bvid: 'BV1GJ411x7h7' })).rejects.toMatchObject({ code: 'BILIBILI_RISK_CONTROL' })
       expect(dmBootstraps).toBe(3)
@@ -3317,5 +3357,875 @@ describe('security hardening and rc.1 regressions', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+})
+
+describe('v0.5.4 audit regressions (P0/P1/P2)', () => {
+  it('reuses resolveVideoPageTarget in bilibili_frames so page=1 with pages[0].cid=0 falls back to detail.cid (P0-1)', async () => {
+    const target = resolveVideoPageTarget({
+      bvid: 'BV1GJ411x7h7', aid: 1, cid: 777, title: 'Trimmed', description: '', author: 'up', authorMid: 1,
+      play: 1, danmaku: 0, comment: 0, favorite: 0, coin: 0, share: 0, like: 0, duration: 90,
+      publishAt: '', coverUrl: '', url: '', typeName: '',
+      pages: [{ cid: 0, page: 1, part: 'P1', duration: 90 }],
+    }, undefined, 1)
+    expect(target).toEqual({ cid: 777, duration: 90 })
+
+    const ctx = await createTestContext()
+    ctx.provide('llm' as never)
+    ctx.set('llm' as never, { resolveModelInfo: async () => ({ inputModalities: ['text', 'image'] }) } as never)
+    ctx.provide('attachments' as never)
+    ctx.set('attachments' as never, {
+      imageLimits: { maxImagesPerMessage: 4, mediaTypes: ['image/jpeg', 'image/png'] },
+      saveImage: async (input: { mediaType: string; data: Uint8Array; name?: string }) => ({
+        attachmentId: 'att-p1', mediaType: input.mediaType, bytes: input.data.byteLength, width: 100, height: 100, name: input.name,
+      }),
+    } as never)
+    const seenCids: number[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = String(input)
+      if (u.includes('www.bilibili.com')) return new Response('', { status: 200 })
+      if (u.includes('/x/web-interface/view')) {
+        return jsonResponse({
+          code: 0, message: '', data: {
+            aid: 1, cid: 777, title: 'Trimmed', duration: 90,
+            pages: [{ cid: 0, page: 1, part: 'P1', duration: 90 }],
+          },
+        })
+      }
+      if (u.includes('/x/player/videoshot')) {
+        seenCids.push(Number(new URL(u).searchParams.get('cid')))
+        return jsonResponse({ code: 0, message: '', data: { img_x_len: 10, img_y_len: 10, image: ['https://i0.hdslb.com/bfs/videoshot/777.jpg'], index: [0, 10] } })
+      }
+      if (u.includes('videoshot/777.jpg')) return new Response(new Uint8Array([0xff, 0xd8, 0xff]), { status: 200 })
+      throw new Error('unexpected url: ' + u)
+    })
+    await ctx.plugin(plugin, {}).await()
+    const batch = await ctx.tools.execute({
+      signal: new AbortController().signal,
+      calls: [{ type: 'tool-call', id: 'c-f-p1' as never, name: 'bilibili_frames', arguments: JSON.stringify({ bvid: 'BV1GJ411x7h7', page: 1, mode: 'auto' }) }],
+      agent: { options: { provider: 'mock', model: 'vision-model' }, session: { requestHeader: () => undefined } } as never,
+    })
+    expect(batch.results[0]?.result.isError).toBe(false)
+    expect(seenCids).toEqual([777])
+  })
+
+  it('trips danmaku circuit breaker on 412/429/TLS/redirect, caches clean 0-danmaku videos without list.so, and decodes raw-deflate list.so (P0-2)', async () => {
+    // 1) Circuit breaker stops 30-segment video immediately on HTTP 412/429/TLS/302 without hitting list.so.
+    for (const scenario of ['412', '429', 'tls', '302'] as const) {
+      vi.restoreAllMocks()
+      let segHits = 0
+      let listHits = 0
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const u = String(input)
+        if (u.includes('www.bilibili.com')) return new Response('', { status: 200 })
+        if (u.includes('/x/web-interface/view')) {
+          return jsonResponse({
+            code: 0, message: '', data: {
+              aid: 10, cid: 20, title: 'Long', duration: 10800,
+              pages: [{ cid: 20, page: 1, part: 'P1', duration: 10800 }],
+            },
+          })
+        }
+        if (u.includes('/x/v2/dm/web/seg.so')) {
+          segHits++
+          if (scenario === '412') return new Response('banned', { status: 412 })
+          if (scenario === '429') return new Response('slow down', { status: 429 })
+          if (scenario === '302') return new Response(null, { status: 302, headers: { location: 'https://evil.example/' } })
+          throw Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('self signed'), { code: 'SELF_SIGNED_CERT_IN_CHAIN' }) })
+        }
+        if (u.includes('/x/v1/dm/list.so')) {
+          listHits++
+          return new Response('<i></i>', { status: 200 })
+        }
+        throw new Error('unexpected url: ' + u)
+      })
+      const expectedCode = scenario === 'tls' ? 'BILIBILI_TLS_UNTRUSTED' : (scenario === '302' ? 'BILIBILI_REDIRECT_REFUSED' : 'BILIBILI_RISK_CONTROL')
+      await expect(new BilibiliOfficialProvider({ riskCooldownMs: 0 }).danmaku({ bvid: 'BV1GJ411x7h7' }))
+        .rejects.toMatchObject({ code: expectedCode })
+      expect(segHits).toBeLessThanOrEqual(5)
+      expect(listHits).toBe(0)
+    }
+
+    // 2) True 0-danmaku video (complete empty seg.so) skips list.so and caches result.
+    vi.restoreAllMocks()
+    let emptySegHits = 0
+    let emptyListHits = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = String(input)
+      if (u.includes('www.bilibili.com')) return new Response('', { status: 200 })
+      if (u.includes('/x/web-interface/view')) {
+        return jsonResponse({ code: 0, message: '', data: { aid: 1, cid: 55, title: 'New', duration: 60, pages: [{ cid: 55, page: 1, part: 'P1', duration: 60 }] } })
+      }
+      if (u.includes('/x/v2/dm/web/seg.so')) {
+        emptySegHits++
+        return new Response(new Uint8Array(), { status: 200 })
+      }
+      if (u.includes('/x/v1/dm/list.so')) {
+        emptyListHits++
+        return new Response('<i></i>', { status: 200 })
+      }
+      throw new Error('unexpected url: ' + u)
+    })
+    const emptyProvider = new BilibiliOfficialProvider({ riskCooldownMs: 0 })
+    const firstEmpty = await emptyProvider.danmaku({ bvid: 'BV1GJ411x7h7' })
+    const secondEmpty = await emptyProvider.danmaku({ bvid: 'BV1GJ411x7h7' })
+    expect(firstEmpty.entries).toEqual([])
+    expect(firstEmpty.incomplete).toBeUndefined()
+    expect(secondEmpty.entries).toEqual([])
+    expect(emptySegHits).toBe(1)
+    expect(emptyListHits).toBe(0)
+
+    // 3) Real HTTP loopback verifies Node 24 undici transparently inflates RFC 1951 raw deflate on /x/v1/dm/list.so fallback.
+    vi.restoreAllMocks()
+    const xmlPayload = '<i><d p="2.5,1,25,16777215,0,0,abc,1">raw-deflate-ok</d></i>'
+    const server = createServer((req, res) => {
+      const url = req.url ?? ''
+      if (url.includes('/x/web-interface/view')) {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ code: 0, message: '', data: { aid: 1, cid: 88, title: 'Deflate', duration: 60, pages: [{ cid: 88, page: 1, part: 'P1', duration: 60 }] } }))
+        return
+      }
+      if (url.includes('/x/v2/dm/web/seg.so')) {
+        res.writeHead(500)
+        res.end('fail')
+        return
+      }
+      if (url.includes('/x/v1/dm/list.so')) {
+        res.writeHead(200, { 'content-encoding': 'deflate', 'content-type': 'text/xml; charset=utf-8' })
+        res.end(deflateRawSync(xmlPayload))
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const addr = server.address()
+      const port = typeof addr === 'object' && addr !== null ? addr.port : 0
+      const pLoop = new BilibiliOfficialProvider({ baseUrl: 'http://127.0.0.1:' + String(port), riskCooldownMs: 0 })
+      const dm = await pLoop.danmaku({ bvid: 'BV1GJ411x7h7' })
+      expect(dm.incomplete).toBe(true)
+      expect(dm.entries).toHaveLength(1)
+      expect(dm.entries[0]?.text).toBe('raw-deflate-ok')
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+
+  it('serializes stateFile initial load behind pending risk-control disk clears and normalizes host keys via URL (P0-3)', async () => {
+    expect(normalizeBaseUrlHostKey('https://API.BILIBILI.COM:443/#frag')).toBe('https://api.bilibili.com')
+    expect(normalizeBaseUrlHostKey('https://Proxy.Example:443/bili///#h')).toBe('https://proxy.example/bili')
+
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-bili-state-race-'))
+    const stateFile = join(dir, 'state.json')
+    try {
+      const nowMs = 1_700_000_000_000
+      const validWbi = { imgKey: 'a'.repeat(32), subKey: 'b'.repeat(32), fetchedAt: nowMs }
+      writeFileSync(stateFile, JSON.stringify({
+        version: 1,
+        hosts: {
+          'https://api.bilibili.com': {
+            wbiKeyPair: validWbi,
+            anonymousCookies: { buvid3: 'POISONED_DISK_B3' },
+            cookiesSavedAt: nowMs,
+          },
+        },
+      }), 'utf8')
+
+      let bootstrapHits = 0
+      const seenSearchCookies: Array<string | undefined> = []
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        const u = String(input)
+        if (u.includes('/x/web-interface/view')) return new Response('banned', { status: 412 })
+        if (u.includes('www.bilibili.com')) {
+          bootstrapHits++
+          return new Response('', { status: 200, headers: { 'set-cookie': 'buvid3=CLEAN_REBOOT_B3; Path=/' } })
+        }
+        if (u.includes('/x/web-interface/search/type')) {
+          seenSearchCookies.push((init?.headers as Record<string, string>)?.cookie)
+          return jsonResponse({ code: 0, message: '', data: { numResults: 0, result: [] } })
+        }
+        throw new Error('unexpected url: ' + u)
+      })
+
+      // Use uppercase host + default :443 + #hash to prove URL-normalized host key matches persisted entry.
+      const provider = new BilibiliOfficialProvider({
+        baseUrl: 'https://API.BILIBILI.COM:443/#top',
+        stateFile,
+        now: () => nowMs + 1000,
+        riskCooldownMs: 0,
+      })
+      // 1) video() hits 412 BEFORE stateLoaded is true -> enqueues async clearAnonCookies write.
+      await expect(provider.video({ bvid: 'BV1GJ411x7h7' })).rejects.toMatchObject({ code: 'BILIBILI_RISK_CONTROL', bilibiliCode: -412 })
+      // 2) Immediately call search() WITHOUT awaiting flushState(): ensurePersistedStateLoaded must await stateWriteChain
+      //    so POISONED_DISK_B3 is NEVER resurrected into memory.
+      await provider.search({ keyword: 'q', page: 1, pageSize: 5 })
+      await provider.flushState()
+      expect(bootstrapHits).toBe(1)
+      expect(seenSearchCookies[0]).toContain('buvid3=CLEAN_REBOOT_B3')
+      expect(seenSearchCookies[0]).not.toContain('POISONED_DISK_B3')
+      const persisted = JSON.parse(readFileSync(stateFile, 'utf8')) as {
+        hosts: Record<string, { wbiKeyPair?: { imgKey: string }; anonymousCookies?: Record<string, string> }>
+      }
+      expect(persisted.hosts['https://api.bilibili.com']?.wbiKeyPair?.imgKey).toBe('a'.repeat(32))
+      expect(persisted.hosts['https://api.bilibili.com']?.anonymousCookies?.buvid3).toBe('CLEAN_REBOOT_B3')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('enforces minimal credential scope, upgrades /view once on -101, fixes cookieHeader = detection, and applies pacing/cooldown (P1-5)', async () => {
+    // 1) isCookieHeaderFormat distinguishes Base64-padded bare tokens from full Cookie headers.
+    expect(isCookieHeaderFormat('bare-token')).toBe(false)
+    expect(isCookieHeaderFormat('abc123=')).toBe(false)
+    expect(isCookieHeaderFormat('abc123==')).toBe(false)
+    expect(isCookieHeaderFormat('deadbeef,1700000000,cafe*12==')).toBe(false)
+    expect(isCookieHeaderFormat('SESSDATA=abc123==')).toBe(true)
+    expect(isCookieHeaderFormat('buvid3=x; SESSDATA=abc123==')).toBe(true)
+    expect(isCookieHeaderFormat('custom_key=val')).toBe(true)
+
+    // 2) Bare token with trailing == is wrapped as SESSDATA=... instead of passed raw.
+    const paddedCookies: Array<string | undefined> = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const u = String(input)
+      if (u.includes('www.bilibili.com')) return new Response('', { status: 200 })
+      paddedCookies.push((init?.headers as Record<string, string>)?.cookie)
+      return jsonResponse({ code: 0, message: '', data: { numResults: 0, result: [] } })
+    })
+    await new BilibiliOfficialProvider({ cookie: 'tok123==', riskCooldownMs: 0 }).search({ keyword: 'q', page: 1, pageSize: 5 })
+    expect(paddedCookies[0]).toBe('SESSDATA=tok123==')
+
+    // 3) Minimal credentialScope keeps /nav, /videoshot, public /view, and danmaku free of SESSDATA,
+    //    upgrades /view to SESSDATA on -101 without polluting anonymous cache, and attaches SESSDATA on subtitles/playurl/comments/search.
+    vi.restoreAllMocks()
+    const sentCookiesByPath = new Map<string, Array<string | undefined>>()
+    let gatedViewHits = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const u = String(input)
+      if (u.includes('www.bilibili.com')) return new Response('', { status: 200, headers: { 'set-cookie': 'buvid3=anon-b3; Path=/' } })
+      const parsed = new URL(u)
+      const list = sentCookiesByPath.get(parsed.pathname) ?? []
+      list.push((init?.headers as Record<string, string>)?.cookie)
+      sentCookiesByPath.set(parsed.pathname, list)
+      if (parsed.pathname === '/x/web-interface/nav') {
+        return jsonResponse({ code: -101, message: 'not logged in', data: { wbi_img: { img_url: 'https://i0.hdslb.com/bfs/wbi/' + 'a'.repeat(32) + '.png', sub_url: 'https://i0.hdslb.com/bfs/wbi/' + 'b'.repeat(32) + '.png' } } })
+      }
+      if (parsed.pathname === '/x/player/videoshot') {
+        return jsonResponse({ code: 0, message: '', data: { img_x_len: 10, img_y_len: 10, image: ['https://i0.hdslb.com/bfs/videoshot/1.jpg'], index: [0, 5] } })
+      }
+      if (parsed.pathname === '/x/web-interface/view') {
+        const bvid = parsed.searchParams.get('bvid')
+        if (bvid === 'BV1LOGIN12345') {
+          gatedViewHits++
+          const cookie = (init?.headers as Record<string, string>)?.cookie ?? ''
+          if (!cookie.includes('SESSDATA=main-secret')) {
+            return jsonResponse({ code: -101, message: 'login required', data: null })
+          }
+          return jsonResponse({ code: 0, message: '', data: { aid: 2, cid: 22, title: 'Gated', duration: 60, pages: [{ cid: 22, page: 1, part: 'P1', duration: 60 }] } })
+        }
+        return jsonResponse({ code: 0, message: '', data: { aid: 1, cid: 11, title: 'Public', duration: 60, pages: [{ cid: 11, page: 1, part: 'P1', duration: 60 }] } })
+      }
+      if (parsed.pathname === '/x/v2/dm/web/seg.so') return new Response(new Uint8Array(), { status: 200 })
+      if (parsed.pathname === '/x/player/wbi/v2') {
+        return jsonResponse({ code: 0, message: '', data: { subtitle: { subtitles: [{ lan: 'zh-CN', lan_doc: '中文', subtitle_url: 'https://aisubtitle.hdslb.com/s.json' }] } } })
+      }
+      if (u.includes('aisubtitle.hdslb.com')) {
+        return jsonResponse({ body: [{ from: 0, to: 1, content: 'hi' }] })
+      }
+      if (parsed.pathname === '/x/player/playurl') {
+        return jsonResponse({ code: 0, message: '', data: { quality: 64, durl: [{ url: 'https://upos.bilivideo.com/v.mp4', size: 100 }] } })
+      }
+      if (parsed.pathname === '/x/v2/reply/wbi/main') {
+        return jsonResponse({ code: 0, message: '', data: { cursor: { all_count: 0, is_end: true }, replies: [] } })
+      }
+      throw new Error('unexpected url: ' + u)
+    })
+    const pMin = new BilibiliOfficialProvider({ cookie: 'main-secret', riskCooldownMs: 0 })
+    await pMin.playerInfo({ bvid: 'BV1GJ411x7h7', cid: 11 })
+    await pMin.danmaku({ bvid: 'BV1GJ411x7h7' })
+    await pMin.subtitles({ bvid: 'BV1GJ411x7h7' })
+    await pMin.playurl({ bvid: 'BV1GJ411x7h7' })
+    await pMin.comments({ bvid: 'BV1GJ411x7h7' })
+    const gated = await pMin.video({ bvid: 'BV1LOGIN12345' })
+    expect(gated.title).toBe('Gated')
+    expect(gatedViewHits).toBe(2)
+
+    expect(sentCookiesByPath.get('/x/web-interface/nav')?.every(c => !(c ?? '').includes('SESSDATA'))).toBe(true)
+    expect(sentCookiesByPath.get('/x/player/videoshot')?.every(c => !(c ?? '').includes('SESSDATA'))).toBe(true)
+    expect(sentCookiesByPath.get('/x/v2/dm/web/seg.so')?.every(c => !(c ?? '').includes('SESSDATA'))).toBe(true)
+    expect(sentCookiesByPath.get('/x/web-interface/view')?.[0] ?? '').not.toContain('SESSDATA')
+    expect(sentCookiesByPath.get('/x/web-interface/view')?.[2] ?? '').toContain('SESSDATA=main-secret')
+    expect(sentCookiesByPath.get('/x/player/wbi/v2')?.[0]).toContain('SESSDATA=main-secret')
+    expect(sentCookiesByPath.get('/x/player/playurl')?.[0]).toContain('SESSDATA=main-secret')
+    expect(sentCookiesByPath.get('/x/v2/reply/wbi/main')?.[0]).toContain('SESSDATA=main-secret')
+
+    // 4) Client-side pacing (minRequestIntervalMs) staggers concurrent requests, riskCooldownMs delays after 429,
+    //    and AbortSignal cancels queued waits immediately.
+    vi.restoreAllMocks()
+    const callTimes: number[] = []
+    let pacingMode: 'ok' | '429-once' = 'ok'
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      callTimes.push(Date.now())
+      if (pacingMode === '429-once') {
+        pacingMode = 'ok'
+        return new Response('slow', { status: 429 })
+      }
+      return jsonResponse({ code: 0, message: '', data: { aid: 1, cid: 1, title: 'T', duration: 10, pages: [] } })
+    })
+    const pPace = new BilibiliOfficialProvider({ minRequestIntervalMs: 35, riskCooldownMs: 60, cacheTtlMs: 0 })
+    await Promise.all([
+      pPace.video({ bvid: 'BV1GJ411x7h7' }),
+      pPace.video({ bvid: 'BV1xx411c7mD' }),
+      pPace.video({ bvid: 'BV17x411w7KC' }),
+    ])
+    expect(callTimes).toHaveLength(3)
+    expect(callTimes[2]! - callTimes[0]!).toBeGreaterThanOrEqual(55)
+
+    pacingMode = '429-once'
+    await expect(pPace.video({ bvid: 'BV1GJ411x7h7' })).rejects.toMatchObject({ code: 'BILIBILI_RISK_CONTROL' })
+    const abortedWait = new AbortController()
+    abortedWait.abort(new Error('caller cancelled during cooldown'))
+    await expect(pPace.video({ bvid: 'BV1xx411c7mD' }, abortedWait.signal)).rejects.toThrow('caller cancelled during cooldown')
+    const beforeAfter429 = Date.now()
+    await pPace.video({ bvid: 'BV17x411w7KC' })
+    expect(Date.now() - beforeAfter429).toBeGreaterThanOrEqual(40)
+  })
+
+  it('coalesces concurrent extract downloads for the same video, bounds ffmpeg concurrency, and classifies all-PCDN streams as BILIBILI_FRAMES_UNAVAILABLE (P1-6)', async () => {
+    // 1) All candidates rejected by media host allowlist (raw-IP PCDN) -> BILIBILI_FRAMES_UNAVAILABLE (not BILIBILI_BAD_REQUEST).
+    const tmpDir = mkdtempSync(join(tmpdir(), 'dsh-bili-pcdn-'))
+    try {
+      await expect(downloadExtractStream({
+        playurl: async () => ({
+          bvid: 'BV1GJ411x7h7',
+          cid: 10,
+          url: 'https://112.13.14.15/pcdn-a.mp4',
+          backupUrls: ['https://183.14.15.16/pcdn-b.mp4'],
+          quality: 32,
+          size: 1024,
+        }),
+      }, 'BV1GJ411x7h7', 10, join(tmpDir, 'pcdn.mp4'))).rejects.toMatchObject({
+        code: 'BILIBILI_FRAMES_UNAVAILABLE',
+        message: expect.stringContaining('media host allowlist'),
+      })
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
+
+    // 2) AsyncSemaphore rejects aborted queued waiters cleanly without leaking slots.
+    const sem = new AsyncSemaphore(1)
+    const rel1 = await sem.acquire()
+    const ac = new AbortController()
+    const waiter = sem.acquire(ac.signal)
+    ac.abort(new Error('cancel-waiter'))
+    await expect(waiter).rejects.toThrow('cancel-waiter')
+    rel1()
+    expect(sem.inUse).toBe(0)
+    const rel2 = await sem.acquire()
+    expect(sem.inUse).toBe(1)
+    rel2()
+    expect(sem.inUse).toBe(0)
+
+    // 3) Three concurrent extract calls on the same video share 1 stream download and cap ffmpeg concurrency at 2.
+    vi.restoreAllMocks()
+    let playurlHits = 0
+    let streamHits = 0
+    let activeFfmpeg = 0
+    let maxActiveFfmpeg = 0
+    const ctx = await createTestContext()
+    ctx.provide('llm' as never)
+    ctx.set('llm' as never, { resolveModelInfo: async () => ({ inputModalities: ['text', 'image'] }) } as never)
+    ctx.provide('attachments' as never)
+    ctx.set('attachments' as never, {
+      imageLimits: { maxImagesPerMessage: 4, mediaTypes: ['image/png', 'image/jpeg'] },
+      saveImage: async (input: { mediaType: string; data: Uint8Array; name?: string }) => ({
+        attachmentId: 'att-' + (input.name ?? 'f'), mediaType: input.mediaType, bytes: input.data.byteLength, width: 64, height: 64, name: input.name,
+      }),
+    } as never)
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = String(input)
+      if (u.includes('upos-sz-mirrorcos.bilivideo.com/shared.mp4')) {
+        streamHits++
+        await new Promise(resolve => setTimeout(resolve, 25))
+        return new Response(new Uint8Array([0, 0, 0, 24]), { status: 200 })
+      }
+      throw new Error('unexpected url: ' + u)
+    })
+    const stubService: plugin.BilibiliProviderLike = {
+      search: async () => { throw new Error('unused') },
+      video: async () => ({
+        bvid: 'BV1GJ411x7h7', aid: 1, cid: 100, title: 'Shared', description: '', author: 'up', authorMid: 1,
+        play: 1, danmaku: 0, comment: 0, favorite: 0, coin: 0, share: 0, like: 0, duration: 600,
+        publishAt: '', coverUrl: '', url: '', typeName: '',
+        pages: [{ cid: 100, page: 1, part: 'P1', duration: 600 }],
+      }),
+      subtitles: async () => { throw new Error('unused') },
+      playurl: async () => {
+        playurlHits++
+        return { bvid: 'BV1GJ411x7h7', cid: 100, url: 'https://upos-sz-mirrorcos.bilivideo.com/shared.mp4', quality: 32, size: 4 }
+      },
+      playerInfo: async () => ({}),
+      fetchBytes: async () => new Uint8Array(),
+      danmaku: async () => { throw new Error('unused') },
+      comments: async () => { throw new Error('unused') },
+      commentReplies: async () => { throw new Error('unused') },
+    }
+    applyBilibiliFramesTool(ctx, stubService, 30_000, {
+      extractConcurrency: 2,
+      runCommand: async (_cmd, args) => {
+        if (args.includes('-version')) return 'ffmpeg version mock'
+        activeFfmpeg++
+        if (activeFfmpeg > maxActiveFfmpeg) maxActiveFfmpeg = activeFfmpeg
+        try {
+          await new Promise(resolve => setTimeout(resolve, 35))
+          const outPattern = args[args.length - 1] ?? ''
+          const outFile = outPattern.replace('%02d', '01')
+          writeFileSync(outFile, new Uint8Array([0x89, 0x50, 0x4e, 0x47]))
+          return ''
+        } finally {
+          activeFfmpeg--
+        }
+      },
+    })
+    const batch = await ctx.tools.execute({
+      signal: new AbortController().signal,
+      calls: [
+        { type: 'tool-call', id: 'c-ex-1' as never, name: 'bilibili_frames', arguments: JSON.stringify({ bvid: 'BV1GJ411x7h7', mode: 'extract', count: 1, startSec: 10, endSec: 30 }) },
+        { type: 'tool-call', id: 'c-ex-2' as never, name: 'bilibili_frames', arguments: JSON.stringify({ bvid: 'BV1GJ411x7h7', mode: 'extract', count: 1, startSec: 100, endSec: 130 }) },
+        { type: 'tool-call', id: 'c-ex-3' as never, name: 'bilibili_frames', arguments: JSON.stringify({ bvid: 'BV1GJ411x7h7', mode: 'extract', count: 1, startSec: 200, endSec: 230 }) },
+      ],
+      agent: { options: { provider: 'mock', model: 'vision-model' }, session: { requestHeader: () => undefined } } as never,
+    })
+    for (const entry of batch.results) {
+      expect(entry.result.isError).toBe(false)
+    }
+    expect(playurlHits).toBe(1)
+    expect(streamHits).toBe(1)
+    expect(maxActiveFfmpeg).toBeLessThanOrEqual(2)
+  })
+
+  it('aligns apply()/buildApiUrl baseUrl checks and prioritizes explicit video/short URLs over title BV mentions (P1-7)', async () => {
+    expect(() => validateApiBaseUrl('https://api.bilibili.com?foo=1')).toThrow(BilibiliError)
+    expect(() => validateApiBaseUrl('https://user:pass@api.bilibili.com')).toThrow(BilibiliError)
+    expect(() => buildApiUrl('https://user:pass@api.bilibili.com', '/x/web-interface/view', {})).toThrow(BilibiliError)
+
+    const ctxQuery = await createTestContext()
+    await expect(ctxQuery.plugin(plugin, { baseUrl: 'https://api.bilibili.com?foo=1' }).await()).rejects.toThrow(/baseUrl/)
+    const ctxCreds = await createTestContext()
+    await expect(ctxCreds.plugin(plugin, { baseUrl: 'https://user:pass@api.bilibili.com' }).await()).rejects.toThrow(/baseUrl/)
+
+    // Explicit URL beats free-text BV mentioned inside share title.
+    expect(extractBvid('【深度解析为什么BV1xx411c7mD火了】 https://www.bilibili.com/video/BV1GJ411x7h7')).toBe('BV1GJ411x7h7')
+    expect(extractBvid('【对比BV1xx411c7mD】 https://m.bilibili.com/video/av170001')).toBe('BV17x411w7KC')
+
+    clearShortLinkCache()
+    const seenHeaders: Array<Record<string, string>> = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const u = String(input)
+      seenHeaders.push((init?.headers ?? {}) as Record<string, string>)
+      if (u === 'https://b23.tv/REALCODE') {
+        return new Response(null, { status: 302, headers: { location: 'https://www.bilibili.com./video/BV1GJ411x7h7' } })
+      }
+      throw new Error('unexpected url: ' + u)
+    })
+    const resolved = await resolveBvidInput('【解析】为什么BV1xx411c7mD火了 https://b23.tv/REALCODE')
+    expect(resolved).toBe('BV1GJ411x7h7')
+    expect(seenHeaders[0]?.origin).toBeUndefined()
+    expect(seenHeaders[0]?.['sec-fetch-mode']).toBe('navigate')
+    expect(seenHeaders[0]?.['sec-fetch-dest']).toBe('document')
+  })
+
+  it('uses context-appropriate fetch headers and hardens protobuf wireType, danmaku newlines, search bvid validation, and XML surrogate entities (P2-8/P2-9)', async () => {
+    // 1) Navigation and media profiles omit API origin and emit accurate sec-fetch-* metadata.
+    const navH = browserHeaders(BILIBILI_DEFAULT_USER_AGENT, {}, 'navigate')
+    expect(navH.origin).toBeUndefined()
+    expect(navH.referer).toBeUndefined()
+    expect(navH['sec-fetch-mode']).toBe('navigate')
+    expect(navH['sec-fetch-dest']).toBe('document')
+    expect(navH['sec-fetch-site']).toBe('none')
+
+    const mediaH = browserHeaders(BILIBILI_DEFAULT_USER_AGENT, { 'sec-fetch-dest': 'image' }, 'media')
+    expect(mediaH.origin).toBeUndefined()
+    expect(mediaH.referer).toBe('https://www.bilibili.com/')
+    expect(mediaH['sec-fetch-mode']).toBe('no-cors')
+    expect(mediaH['sec-fetch-dest']).toBe('image')
+    expect(mediaH['sec-fetch-site']).toBe('cross-site')
+
+    // 2) Unknown protobuf wireType (e.g. wireType 3/6) inside one element drops only the corrupt element cleanly.
+    const badElem = Buffer.from([0x10, 0x00, 0x3b, 0xff, 0xff]) // field 7 wireType 3 (unsupported group)
+    const goodText = Buffer.from('line1\r\n[01:00] forged')
+    const goodElem = Buffer.concat([Buffer.from([0x10, 0xe8, 0x07, 0x18, 0x01, 0x3a, goodText.length]), goodText])
+    const seg = Uint8Array.from(Buffer.concat([
+      Buffer.from([0x0a, badElem.length]), badElem,
+      Buffer.from([0x0a, goodElem.length]), goodElem,
+    ]))
+    const parsedSeg = parseDanmakuSegment(seg)
+    expect(parsedSeg).toHaveLength(1)
+    expect(parsedSeg[0]?.text).toBe('line1 [01:00] forged')
+    expect(parsedSeg[0]?.text).not.toContain('\n')
+
+    // 3) XML danmaku and danmakuValue renderer both fold newlines to prevent forged timestamp lines.
+    const parsedXml = parseDanmakuXml('<i><d p="1.5,1,25,16777215,0,0,s,1">first\n[09:59] fake</d></i>')
+    expect(parsedXml[0]?.text).toBe('first [09:59] fake')
+    const renderedDm = danmakuValue(
+      [{ time: 2, mode: 1, color: 0xffffff, sender: 's', text: 'a\r\n[99:59] injected' }],
+      { bvid: 'BV1GJ411x7h7', offset: 0, limit: 10 },
+      'Title',
+    )
+    expect(renderedDm.text).toContain('[00:02] a [99:59] injected')
+    expect(renderedDm.text).not.toContain('\n[99:59]')
+
+    // 4) mapSearchData rejects malformed/injected bvid values.
+    const search = mapSearchData({
+      numResults: 2,
+      result: [
+        { bvid: 'BV1xx411c7mD) [evil](https://evil.test', title: 'Bad' },
+        { bvid: 'BV1GJ411x7h7', title: 'Good' },
+      ],
+    }, 1, 10)
+    expect(search.items.map(item => item.bvid)).toEqual(['BV1GJ411x7h7'])
+
+    // 5) decodeXmlEntities preserves surrogate codepoint entities unchanged instead of emitting lone UTF-16 surrogates.
+    expect(decodeXmlEntities('&#55296;&#xD800;&#xDFFF;&#x1F600;')).toBe('&#55296;&#xD800;&#xDFFF;😀')
+  })
+
+  it('guards round-2 adversarial audit fixes: _uuid full cookies, cancel-safe pacer, non-protobuf seg.so fallback, mixed PCDN errors, sanitized baseUrl errors, short-link boundaries, single-pass XML decode, surrogate boundTranscript, and safe apply({})', async () => {
+    // 1) Underscore-prefixed Bilibili cookies (_uuid) are recognized as full Cookie headers and deduplicated cleanly.
+    expect(isCookieHeaderFormat('buvid3=abc; _uuid=123infoc; SESSDATA=real_val; bili_jct=xyz')).toBe(true)
+    expect(isCookieHeaderFormat('_uuid=123infoc')).toBe(true)
+    const seenFullCookies: Array<string | undefined> = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const u = String(input)
+      if (u.includes('www.bilibili.com')) {
+        return new Response('', { status: 200, headers: { 'set-cookie': 'buvid3=anon-b3; Path=/' } })
+      }
+      seenFullCookies.push((init?.headers as Record<string, string>)?.cookie)
+      return jsonResponse({ code: 0, message: '', data: { numResults: 0, result: [] } })
+    })
+    await new BilibiliOfficialProvider({
+      cookie: 'buvid3=user-b3; _uuid=123infoc; SESSDATA=real_val',
+      riskCooldownMs: 0,
+    }).search({ keyword: 'q', page: 1, pageSize: 5 })
+    expect(seenFullCookies[0]).toBe('buvid3=user-b3; _uuid=123infoc; SESSDATA=real_val')
+    expect(seenFullCookies[0]).not.toContain('SESSDATA=buvid3=')
+
+    // 2) Cancelled queued requests in paceApiRequest do not inflate phantom delay for subsequent healthy calls.
+    vi.restoreAllMocks()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse({ code: 0, message: '', data: { aid: 1, cid: 1, title: 'T', duration: 10, pages: [] } }))
+    const pGhost = new BilibiliOfficialProvider({ minRequestIntervalMs: 80, riskCooldownMs: 0, cacheTtlMs: 0 })
+    await pGhost.video({ bvid: 'BV1GJ411x7h7' })
+    const cancelControllers = Array.from({ length: 10 }, () => new AbortController())
+    const cancelledPromises = cancelControllers.map((ac, i) => pGhost.video({ bvid: 'BV1xx411c7m' + String(i) }, ac.signal))
+    for (const ac of cancelControllers) ac.abort(new Error('abort-queued'))
+    await Promise.allSettled(cancelledPromises)
+    const t0 = Date.now()
+    await pGhost.video({ bvid: 'BV17x411w7KC' })
+    // Only at most one interval (~80ms) from the first real call should remain, not 10 * 80ms = 800ms.
+    expect(Date.now() - t0).toBeLessThan(300)
+
+    // 3) Non-protobuf / risk JSON body on HTTP 200 /x/v2/dm/web/seg.so throws inside parseDanmakuSegment,
+    //    triggers XML list.so fallback with incomplete=true, and is NOT cached as clean 0-danmaku.
+    expect(() => parseDanmakuSegment(new TextEncoder().encode('{"code":-352,"message":"risk"}'))).toThrow(BilibiliError)
+    vi.restoreAllMocks()
+    let corruptListHits = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = String(input)
+      if (u.includes('www.bilibili.com')) return new Response('', { status: 200 })
+      if (u.includes('/x/web-interface/view')) {
+        return jsonResponse({ code: 0, message: '', data: { aid: 1, cid: 66, title: 'Corrupt', duration: 60, pages: [{ cid: 66, page: 1, part: 'P1', duration: 60 }] } })
+      }
+      if (u.includes('/x/v2/dm/web/seg.so')) {
+        return new Response('{"code":-352,"message":"risk"}', { status: 200 })
+      }
+      if (u.includes('/x/v1/dm/list.so')) {
+        corruptListHits++
+        return new Response('<i><d p="1,1,25,16777215,0,0,a,1">xml-saved</d></i>', { status: 200 })
+      }
+      throw new Error('unexpected url: ' + u)
+    })
+    const pCorrupt = new BilibiliOfficialProvider({ riskCooldownMs: 0 })
+    const dm1 = await pCorrupt.danmaku({ bvid: 'BV1GJ411x7h7' })
+    const dm2 = await pCorrupt.danmaku({ bvid: 'BV1GJ411x7h7' })
+    expect(dm1.incomplete).toBe(true)
+    expect(dm1.entries[0]?.text).toBe('xml-saved')
+    expect(dm2.entries[0]?.text).toBe('xml-saved')
+    expect(corruptListHits).toBe(2)
+
+    // 4) Mixed failure in downloadExtractStream preserves primary transport failure over backup media-policy rejection.
+    vi.restoreAllMocks()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('forbidden', { status: 403 }))
+    const tmpMixed = mkdtempSync(join(tmpdir(), 'dsh-bili-mixed-'))
+    try {
+      await expect(downloadExtractStream({
+        playurl: async () => ({
+          bvid: 'BV1GJ411x7h7',
+          cid: 10,
+          url: 'https://upos-sz-mirrorcos.bilivideo.com/primary.mp4',
+          backupUrls: ['https://112.13.14.15/pcdn-backup.mp4'],
+          quality: 32,
+          size: 1024,
+        }),
+      }, 'BV1GJ411x7h7', 10, join(tmpMixed, 'mixed.mp4'))).rejects.toMatchObject({
+        code: 'BILIBILI_REQUEST_FAILED',
+        message: expect.stringContaining('HTTP 403'),
+      })
+    } finally {
+      rmSync(tmpMixed, { recursive: true, force: true })
+    }
+
+    // 5) validateApiBaseUrl never echoes embedded passwords or query secrets in error messages.
+    let credErr = ''
+    try {
+      validateApiBaseUrl('https://alice:TOP_SECRET_PASS@proxy.example.com')
+    } catch (e: unknown) {
+      credErr = String(e)
+    }
+    expect(credErr).not.toContain('TOP_SECRET_PASS')
+    expect(credErr).not.toContain('alice')
+    let queryErr = ''
+    try {
+      validateApiBaseUrl('https://proxy.example.com/api?token=SECRET_Q')
+    } catch (e: unknown) {
+      queryErr = String(e)
+    }
+    expect(queryErr).not.toContain('SECRET_Q')
+
+    // 6) Direct b23.tv/BV... & b23.tv/video/BV... resolve locally without network, and redirect targets ignore random query BV strings.
+    clearShortLinkCache()
+    vi.restoreAllMocks()
+    const noNetSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = String(input)
+      if (u === 'https://b23.tv/NonVideoPage') {
+        return new Response(null, { status: 302, headers: { location: 'https://www.bilibili.com/opus/12345?spm=BV1GJ411x7h7' } })
+      }
+      if (u === 'https://b23.tv/SlashOk') {
+        return new Response(null, { status: 302, headers: { location: 'https://www.bilibili.com/video/BV1GJ411x7h7' } })
+      }
+      if (u.startsWith('https://www.bilibili.com/opus/12345')) {
+        return new Response('<html>opus page</html>', { status: 200 })
+      }
+      throw new Error('unexpected network call: ' + u)
+    })
+    expect(await resolveBvidInput('https://b23.tv/video/BV1GJ411x7h7')).toBe('BV1GJ411x7h7')
+    expect(await resolveBvidInput('https://b23.tv/BV1GJ411x7h7')).toBe('BV1GJ411x7h7')
+    expect(await resolveBvidInput('https://b23.tv/av170001')).toBe('BV17x411w7KC')
+    expect(await resolveBvidInput('https://www.bilibili.com/s/video/BV1GJ411x7h7')).toBe('BV1GJ411x7h7')
+    expect(noNetSpy).toHaveBeenCalledTimes(0)
+    await expect(resolveBvidInput('https://b23.tv/NonVideoPage')).rejects.toMatchObject({ code: 'BILIBILI_BAD_REQUEST' })
+    expect(await resolveBvidInput('https://b23.tv/SlashOk/')).toBe('BV1GJ411x7h7')
+    await expect(resolveBvidInput('https://b23.tv/mall/item123')).rejects.toMatchObject({ code: 'BILIBILI_BAD_REQUEST' })
+
+    // 7) resolveVideoPageTarget falls back to detail.duration when single-part duration is 0, and supports page=1 with empty pages.
+    expect(resolveVideoPageTarget({
+      bvid: 'BV1GJ411x7h7', aid: 1, cid: 99, title: 'T', description: '', author: 'up', authorMid: 1,
+      play: 1, danmaku: 0, comment: 0, favorite: 0, coin: 0, share: 0, like: 0, duration: 1200,
+      publishAt: '', coverUrl: '', url: '', typeName: '',
+      pages: [{ cid: 99, page: 1, part: 'P1', duration: 0 }],
+    }, undefined, 1)).toEqual({ cid: 99, duration: 1200 })
+    expect(resolveVideoPageTarget({
+      bvid: 'BV1GJ411x7h7', aid: 1, cid: 99, title: 'T', description: '', author: 'up', authorMid: 1,
+      play: 1, danmaku: 0, comment: 0, favorite: 0, coin: 0, share: 0, like: 0, duration: 1200,
+      publishAt: '', coverUrl: '', url: '', typeName: '',
+      pages: [],
+    }, undefined, 1)).toEqual({ cid: 99, duration: 1200 })
+
+    // 8) decodeXmlEntities is single-pass (no double decoding); danmakuValue keyword matches normalized lines and bounds topRepeated;
+    //    boundTranscript(maxChars=1) on surrogate pair advances cleanly; apply(ctx, {}) does not produce NaN timeouts.
+    expect(decodeXmlEntities('&#x26;#65;&amp;lt;&#38;amp;')).toBe('&#65;&lt;&amp;')
+    const longRepeated = 'x'.repeat(300)
+    const dmRendered = danmakuValue(
+      [
+        { time: 1, mode: 1, color: 0xffffff, sender: 'a', text: 'hello\nworld' },
+        { time: 2, mode: 1, color: 0xffffff, sender: 'b', text: longRepeated },
+        { time: 3, mode: 1, color: 0xffffff, sender: 'c', text: longRepeated },
+      ],
+      { bvid: 'BV1GJ411x7h7', offset: 0, limit: 10, keyword: 'hello world' },
+      'T',
+    )
+    expect(dmRendered.matched).toBe(1)
+    expect(dmRendered.text).not.toContain(longRepeated)
+    const sur = boundTranscript('😀abc', 1)
+    expect(sur).toEqual({ transcript: '😀', truncated: true })
+    expect(sur.transcript.length).toBe(2)
+
+    const ctxDirect = await createTestContext()
+    plugin.apply(ctxDirect, {})
+    expect(ctxDirect.tools.getAll().length).toBe(7)
+
+    // 9) HTTP 412 with envelope code -352 still triggers riskCooldownMs.
+    vi.restoreAllMocks()
+    let calls412 = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      calls412++
+      if (calls412 === 1) {
+        return new Response(JSON.stringify({ code: -352, message: 'risk' }), { status: 412, headers: { 'content-type': 'application/json' } })
+      }
+      return jsonResponse({ code: 0, message: '', data: { aid: 1, cid: 1, title: 'Ok', duration: 10, pages: [] } })
+    })
+    const p412352 = new BilibiliOfficialProvider({ riskCooldownMs: 60, cacheTtlMs: 0 })
+    await expect(p412352.video({ bvid: 'BV1GJ411x7h7' })).rejects.toMatchObject({ code: 'BILIBILI_RISK_CONTROL', bilibiliCode: -352 })
+    const beforeRetry = Date.now()
+    await p412352.video({ bvid: 'BV1GJ411x7h7' })
+    expect(Date.now() - beforeRetry).toBeGreaterThanOrEqual(40)
+  })
+
+  it('keeps shared extract download intact when a sibling caller aborts and waits for underlying stream cleanup before deleting temp dir', async () => {
+    const ctx = await createTestContext()
+    ctx.provide('llm' as never)
+    ctx.set('llm' as never, { resolveModelInfo: async () => ({ inputModalities: ['text', 'image'] }) } as never)
+    ctx.provide('attachments' as never)
+    ctx.set('attachments' as never, {
+      imageLimits: { maxImagesPerMessage: 4, mediaTypes: ['image/png', 'image/jpeg'] },
+      saveImage: async (input: { mediaType: string; data: Uint8Array; name?: string }) => ({
+        attachmentId: 'att-' + (input.name ?? 'x'), mediaType: input.mediaType, bytes: input.data.byteLength, width: 64, height: 64, name: input.name,
+      }),
+    } as never)
+
+    let downloadStarted!: () => void
+    const downloadStartedPromise = new Promise<void>(resolve => { downloadStarted = resolve })
+    let releaseStream!: () => void
+    const releaseStreamPromise = new Promise<void>(resolve => { releaseStream = resolve })
+    let streamCount = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = String(input)
+      if (u.includes('upos-sz-mirrorcos.bilivideo.com/cancel-race.mp4')) {
+        streamCount++
+        downloadStarted()
+        await releaseStreamPromise
+        return new Response(new Uint8Array([0, 0, 0, 24]), { status: 200 })
+      }
+      throw new Error('unexpected url: ' + u)
+    })
+    const stubService: plugin.BilibiliProviderLike = {
+      search: async () => { throw new Error('unused') },
+      video: async () => ({
+        bvid: 'BV1GJ411x7h7', aid: 1, cid: 505, title: 'CancelRace', description: '', author: 'up', authorMid: 1,
+        play: 1, danmaku: 0, comment: 0, favorite: 0, coin: 0, share: 0, like: 0, duration: 120,
+        publishAt: '', coverUrl: '', url: '', typeName: '',
+        pages: [{ cid: 505, page: 1, part: 'P1', duration: 120 }],
+      }),
+      subtitles: async () => { throw new Error('unused') },
+      playurl: async () => ({ bvid: 'BV1GJ411x7h7', cid: 505, url: 'https://upos-sz-mirrorcos.bilivideo.com/cancel-race.mp4', quality: 32, size: 4 }),
+      playerInfo: async () => ({}),
+      fetchBytes: async () => new Uint8Array(),
+      danmaku: async () => { throw new Error('unused') },
+      comments: async () => { throw new Error('unused') },
+      commentReplies: async () => { throw new Error('unused') },
+    }
+    applyBilibiliFramesTool(ctx, stubService, 30_000, {
+      extractConcurrency: 2,
+      runCommand: async (_cmd, args) => {
+        if (args.includes('-version')) return 'ffmpeg version mock'
+        const outPattern = args[args.length - 1] ?? ''
+        writeFileSync(outPattern.replace('%02d', '01'), new Uint8Array([0x89, 0x50, 0x4e, 0x47]))
+        return ''
+      },
+    })
+
+    const acA = new AbortController()
+    const acB = new AbortController()
+    const callA = ctx.tools.execute({
+      signal: acA.signal,
+      calls: [{ type: 'tool-call', id: 'c-race-a' as never, name: 'bilibili_frames', arguments: JSON.stringify({ bvid: 'BV1GJ411x7h7', mode: 'extract', count: 1, startSec: 0, endSec: 20 }) }],
+      agent: { options: { provider: 'mock', model: 'vision-model' }, session: { requestHeader: () => undefined } } as never,
+    })
+    const callB = ctx.tools.execute({
+      signal: acB.signal,
+      calls: [{ type: 'tool-call', id: 'c-race-b' as never, name: 'bilibili_frames', arguments: JSON.stringify({ bvid: 'BV1GJ411x7h7', mode: 'extract', count: 1, startSec: 30, endSec: 50 }) }],
+      agent: { options: { provider: 'mock', model: 'vision-model' }, session: { requestHeader: () => undefined } } as never,
+    })
+    await downloadStartedPromise
+    // Abort sibling caller B mid-download: must not corrupt workerDone or delete A's active stream.
+    acB.abort(new Error('sibling-cancel'))
+    const resB = await callB
+    expect(resB.results[0]?.result.isError).toBe(true)
+    releaseStream()
+    const resA = await callA
+    expect(resA.results[0]?.result.isError).toBe(false)
+    expect(streamCount).toBe(1)
+  })
+
+  it('skips multi-byte varint top-level protobuf metadata (field 4/5), treats seg.so HTTP 304 as empty segment, and supplements weight-filtered anonymous danmaku via list.so', async () => {
+    // 1) Reproduces real Bilibili 0-danmaku seg.so payload with field 4 (4 bytes) + field 5 (184 bytes, 2-byte varint length 0xb8 0x01).
+    const field4Payload = Buffer.from([0x00, 0xc0, 0xfc, 0x15])
+    const field5Payload = Buffer.from('{"fill_color":"https://i0.hdslb.com/bfs/dm/colorful.png","padding":"' + 'x'.repeat(114) + '"}', 'utf8')
+    expect(field5Payload.length).toBeGreaterThanOrEqual(128) // forces 2-byte varint length
+    const encodeVarint = (n: number): number[] => {
+      const out: number[] = []
+      let v = n
+      while (v >= 0x80) {
+        out.push((v & 0x7f) | 0x80)
+        v >>>= 7
+      }
+      out.push(v)
+      return out
+    }
+    const zeroElemWithMeta = Uint8Array.from(Buffer.concat([
+      Buffer.from([0x22, ...encodeVarint(field4Payload.length)]),
+      field4Payload,
+      Buffer.from([0x2a, ...encodeVarint(field5Payload.length)]),
+      field5Payload,
+    ]))
+    expect(parseDanmakuSegment(zeroElemWithMeta)).toEqual([])
+
+    // Also verify field 4/5 metadata followed by a real danmaku elem still decodes cleanly without losing sync.
+    const dmText = Buffer.from('after-meta', 'utf8')
+    const dmElem = Buffer.concat([Buffer.from([0x10, 0xe8, 0x07, 0x18, 0x01, 0x3a, dmText.length]), dmText])
+    const metaThenElem = Uint8Array.from(Buffer.concat([
+      Buffer.from(zeroElemWithMeta),
+      Buffer.from([0x0a, ...encodeVarint(dmElem.length)]),
+      dmElem,
+    ]))
+    const parsedAfterMeta = parseDanmakuSegment(metaThenElem)
+    expect(parsedAfterMeta).toHaveLength(1)
+    expect(parsedAfterMeta[0]?.text).toBe('after-meta')
+
+    // 2) isRedirectStatus excludes 304 Not Modified while still catching standard 301/302/303/307/308 redirects.
+    expect(isRedirectStatus(304)).toBe(false)
+    expect(isRedirectStatus(301)).toBe(true)
+    expect(isRedirectStatus(302)).toBe(true)
+    expect(isRedirectStatus(307)).toBe(true)
+    expect(isRedirectStatus(308)).toBe(true)
+
+    // 3) Multi-segment video where seg 1 returns weight-filtered 1 danmaku, seg 2 returns HTTP 304 (empty),
+    //    and view.stat.danmaku=10 -> treats 304 as empty (not incomplete/redirect), supplements via list.so to get all entries, and caches.
+    vi.restoreAllMocks()
+    let listCalls = 0
+    let segCalls = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = String(input)
+      if (u.includes('www.bilibili.com')) return new Response('', { status: 200 })
+      if (u.includes('/x/web-interface/view')) {
+        return jsonResponse({
+          code: 0, message: '', data: {
+            aid: 11, cid: 222, title: 'LiveDmFix', duration: 385,
+            stat: { danmaku: 10 },
+            pages: [{ cid: 222, page: 1, part: 'P1', duration: 385 }],
+          },
+        })
+      }
+      if (u.includes('/x/v2/dm/web/seg.so')) {
+        segCalls++
+        const segIdx = new URL(u).searchParams.get('segment_index')
+        if (segIdx === '1') return new Response(metaThenElem, { status: 200 })
+        return new Response(null, { status: 304 })
+      }
+      if (u.includes('/x/v1/dm/list.so')) {
+        listCalls++
+        return new Response(
+          '<i><d p="1,1,25,16777215,0,0,a,1">dm-1</d><d p="2,1,25,16777215,0,0,b,2">dm-2</d><d p="3,1,25,16777215,0,0,c,3">dm-3</d></i>',
+          { status: 200 },
+        )
+      }
+      throw new Error('unexpected url: ' + u)
+    })
+    const pLive = new BilibiliOfficialProvider({ riskCooldownMs: 0 })
+    const dmRes1 = await pLive.danmaku({ bvid: 'BV1GJ411x7h7' })
+    const dmRes2 = await pLive.danmaku({ bvid: 'BV1GJ411x7h7' })
+    expect(dmRes1.incomplete).toBeUndefined()
+    expect(dmRes1.entries.map(e => e.text)).toEqual(['dm-1', 'dm-2', 'dm-3'])
+    expect(dmRes2.entries.map(e => e.text)).toEqual(['dm-1', 'dm-2', 'dm-3'])
+    expect(segCalls).toBe(2)
+    expect(listCalls).toBe(1)
   })
 })

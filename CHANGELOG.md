@@ -5,6 +5,28 @@ GitHub Release 正文。因此**第一个 `## ` 小节必须正好等于 `packag
 (例如 `## 0.2.3`),并且这一节要自带完整叙述 —— 正文会一直取到下一个 `## ` 为止；
 这段说明本身不能放在两个版本小节之间,否则会被当作正文一起发出去。
 
+## 0.5.4
+
+(2026-12-29) **基于逐行代码深度审计、独立红队二轮对抗复审与 DeepSeek Harness Desktop `0.4.0-rc.1` 全链路真网端到端实机验证：根治 Protobuf `skipField` `+=` 求值顺序失步与 `HTTP 304` 弹幕空分片误拒、修复 `bilibili_frames` 分 P `cid=0` 兜底与 `stateFile` 读盘竞态、上线双通道凭据隔离（`credentialScope`）与客户端限流/风控冷却、实现同视频并发抽帧去重与 2 路并发上限、彻底消除发布包悬空 `sourceMappingURL` 并对齐 Node 24 与 CI 最小权限**。
+
+### 核心 Bug、协议与并发状态机修复
+
+- **根治 Protobuf `skipField()` `+=` 求值顺序失步与 `HTTP 304` 弹幕空分片误判**：修复自 `v0.3.0` 潜伏的 `cursor.position += readVarint(bytes, cursor)`（JS 先锁存左侧旧游标导致跳过多字节 varint 的 `field 4`/`field 5` 时失步抛错、令空分片报 `incomplete`）；新增并导出 `isRedirectStatus`（仅 301/302/303/307/308），避免把 B 站空/越界弹幕分片返回的 `HTTP 304 Not Modified` 误判为 `BILIBILI_REDIRECT_REFUSED`；`parseDanmakuSegment` 遇未知 `wireType` 直接抛错丢弃受损单条，且在非空响应一条都未解出（如风控 JSON）时重抛触发 XML 回退而非静默缓存空结果。
+- **弹幕风控熔断、0 弹幕缓存与匿名权重裁剪补全**：`danmaku()` 新增 `AbortController` 熔断器，遇 `BILIBILI_RISK_CONTROL` / `BILIBILI_TLS_UNTRUSTED` / `BILIBILI_REDIRECT_REFUSED` 立即中止其余分片并直接抛出；仅 `entries.length === 0 && incomplete` 回落 `/x/v1/dm/list.so`，完整 0 弹幕视频跳过 `list.so` 并正常入缓存；同时保留默认匿名通道，在匿名 `seg.so` 因权重过滤返回条数明显低于 `detail.danmaku`（且 `< 1000`）时自动补 1 发匿名 `list.so` 取全量。
+- **统一分 P 解析与 `bilibili_frames` 并发控制/下载去重**：抽出并导出共用纯函数 `resolveVideoPageTarget`（修复 `frames.ts` 对 `page: 1 && pages[0].cid === 0` 遗漏 `detail.cid` 兜底，并补齐单 P `duration === 0` 与空 `pages` 数组 `page: 1` 回退）；新增 `AsyncSemaphore` 将单实例 `extract` 并发下载与 `ffmpeg` 进程均限为 2，并对同 `(bvid, cid)` 并发请求通过独占 `workerDone` 引用计数共享同一临时 MP4、杜绝多调用方取消竞态与句柄泄漏；全候选被媒体白名单拒收（如全裸 IP PCDN）归类为 `BILIBILI_FRAMES_UNAVAILABLE`，混合失败优先保留主链真实传输错误。
+- **`stateFile` 读盘竞态闭环与 URL 规范化**：`ensurePersistedStateLoaded()` 首读前等待 `stateWriteChain` 完成（消除 `video()` 命中 412 异步删盘前把受污染旧 `buvid3` 复活进内存的竞态）；新增并导出 `normalizeBaseUrlHostKey` 按 `new URL()` 规范化主机/端口/`#hash`；临时文件改用 `randomBytes(8)` + `flag: 'wx'` 独占写入。
+
+### 风控架构、请求头指纹与解析安全加固
+
+- **双通道凭据隔离与客户端限流/风控冷却**：新增可选配置 `credentialScope`（默认 `'minimal'`：`/nav`、`/videoshot` 严格匿名，`/view` 与弹幕匿名优先且 `/view` 遇 `-101` 自动带 `SESSDATA` 升阶一次、`subtitles`/`playurl`/`comments`/`search` 按需携带；`'all'` 兼容全标准 API）、`minRequestIntervalMs`（默认 `0`）与 `riskCooldownMs`（默认 `1500`，基于 `AsyncSemaphore(1)` 串行门控，取消排队零“幽灵延迟”，覆盖 412/429/`-412`/`-799`/`-509`/`v_voucher` 及 HTTP 412 + `-352` 组合）；新增并导出 `isCookieHeaderFormat` 兼容 `_uuid` 等下划线开头键名与尾随 Base64 `=`/`==` 裸 token。
+- **按请求场景拆分浏览器指纹头**：`browserHeaders(ua, extra, profile)` 区分 `api` / `navigate` / `media` 三档 fetch 元数据（首页引导与短链跳转用 `navigate` 无 `origin`，图片/雪碧图/字幕/视频 CDN 用 `media` 跨站头），自定义 `userAgent` 时不再硬塞矛盾的 Chrome 142 Windows `sec-ch-ua*`；`bilibili_playurl` 提示同步注明需同时携带 `Referer` 与浏览器 `User-Agent`。
+- **链接解析优先级、校验统一与文本防注入**：`extractBvid` / `resolveBvidInput` 确立 `显式 bilibili.com/(s/)video/... 与直连 b23.tv/(video/)BV|av > 显式短链 > 标题自由文本 BV / 裸 av` 优先级，排除多级非视频路径（如 `b23.tv/mall/item123`）并严格用 `extractRedirectTargetBvid` 解析重定向目标、兼容尾部点主机与单段尾斜杠；抽出 `validateApiBaseUrl` 统一启动期与运行期拒绝 query/userinfo 且错误信息脱敏不回显密码或 query；`mapSearchData` 校验 `STRICT_BVID_PATTERN`，`decodeXmlEntities` 改单遍正则防双重解码并排除 UTF-16 代理对码点，弹幕解析与渲染折叠 `\r\n` 防伪造时间戳且 `topRepeated` 限长 120 字符，`boundTranscript(str, 1)` 遇代理对保证前向推进，`apply(ctx, config)` 移除不安全强转。
+
+### 工程、打包与实机验证
+
+- `tsconfig.json` 置 `"sourceMap": false` 并清理仓内 10 个 `lib/*.js.map`，彻底消除发布包内悬空 `//# sourceMappingURL=`；`.github/workflows/ci.yml` 补充顶层 `permissions: { contents: read }`；`package.json` / `package-lock.json` `engines.node` 对齐至 `>=24.0.0`。
+- 离线单测由 83 项扩充至 **93 项**（覆盖真实 193B Protobuf 元数据、本地 HTTP 回环 raw deflate 解压、并发取消与限流、二轮红队 13 项回归），全部通过，并已在 **DeepSeek Harness Desktop `0.4.0-rc.1`** 完成全部 7 个工具的真网端到端实机验证（7/7 通过）。
+
 ## 0.5.3
 
 (2026-12-28) **基于两轮逐行静态源码审计与两轮冷启动独立多智能体交叉复审：修复 `~/` 路径未展开、`bilibili_frames` 60s 下载超时被 30s 覆盖、`AV1` 标题劫持短链、`mapSearchData` 评论数字段错配、`stateFile` 24h TTL 滑动续期、Proto3 `t=0s` 弹幕丢弃等高优 Bug，并全面收口风控自愈、并发状态机、媒体白名单与 UGC 安全边界**。

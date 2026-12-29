@@ -9,10 +9,11 @@
  * — never to subtitle or image CDN hosts.
  */
 
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import {
+  AsyncSemaphore,
   BILIBILI_ALLOWED_AKAMAI_HOST_PATTERN,
   BILIBILI_ALLOWED_MEDIA_HOST_SUFFIXES,
   BILIBILI_API_RESPONSE_MAX_BYTES,
@@ -32,13 +33,17 @@ import {
   fetchWithRetry,
   isCredentialSafeUrl,
   isLoopbackHostname,
+  isRedirectStatus,
   normalizeAllowedMediaHost,
+  normalizeBaseUrlHostKey,
   readResponseBytesWithLimit,
   readResponseTextWithLimit,
   requestFailure,
   safeSlice,
+  sleep,
+  validateApiBaseUrl,
 } from './http.ts'
-import type { MediaUrlCheckOptions } from './http.ts'
+import type { BrowserHeaderProfile, MediaUrlCheckOptions } from './http.ts'
 import {
   businessError,
   decodeXmlEntities,
@@ -57,6 +62,7 @@ import {
   parseSubtitleCues,
   parseViewPoints,
   previewPicOf,
+  resolveVideoPageTarget,
   selectSubtitleTrack,
   subtitleTracks,
   wbiKeysFromData,
@@ -65,6 +71,7 @@ import type { WbiKeyPair } from './parsers.ts'
 import type {
   BilibiliCommentRepliesResult,
   BilibiliCommentsResult,
+  BilibiliCredentialScope,
   BilibiliDanmakuEntry,
   BilibiliDanmakuResult,
   BilibiliPlayUrlResult,
@@ -79,9 +86,10 @@ import { BilibiliError } from './types.ts'
 import { wbiSign } from './wbi.ts'
 
 export { BILIBILI_ERROR_CODES, BilibiliError } from './types.ts'
-export type { BilibiliErrorCode } from './types.ts'
+export type { BilibiliCredentialScope, BilibiliErrorCode } from './types.ts'
 
 export {
+  AsyncSemaphore,
   BILIBILI_ALLOWED_AKAMAI_HOST_PATTERN,
   BILIBILI_ALLOWED_MEDIA_HOST_SUFFIXES,
   BILIBILI_API_RESPONSE_MAX_BYTES,
@@ -99,11 +107,14 @@ export {
   expandHomePath,
   isCredentialSafeUrl,
   isLoopbackHostname,
+  isRedirectStatus,
   normalizeAllowedMediaHost,
+  normalizeBaseUrlHostKey,
   requestFailure,
   safeSlice,
+  validateApiBaseUrl,
 } from './http.ts'
-export type { MediaUrlCheckOptions } from './http.ts'
+export type { BrowserHeaderProfile, MediaUrlCheckOptions } from './http.ts'
 export {
   decodeXmlEntities,
   hasRiskControlVoucher,
@@ -120,6 +131,7 @@ export {
   parseSubtitleCues,
   parseViewPoints,
   previewPicOf,
+  resolveVideoPageTarget,
   selectSubtitleTrack,
   subtitleTracks,
 } from './parsers.ts'
@@ -163,6 +175,9 @@ export const BILIBILI_PLAYER_CACHE_TTL_MS = 3 * 60 * 1000
 /** In-memory TTL for cached video search pages. */
 export const BILIBILI_SEARCH_CACHE_TTL_MS = 60 * 1000
 
+/** Default cooldown applied to subsequent API requests after HTTP 412/429 or risk-control rejection (ms). */
+export const BILIBILI_DEFAULT_RISK_COOLDOWN_MS = 1_500
+
 const DANMAKU_CACHE_MAX_ENTRIES = 10
 const VIDEO_CACHE_MAX_ENTRIES = 50
 const PLAYER_CACHE_MAX_ENTRIES = 30
@@ -172,6 +187,43 @@ const ANON_COOKIE_STATE_TTL_MS = 24 * 60 * 60 * 1000
 const BOOTSTRAP_MAX_TIMEOUT_MS = 5_000
 const NAV_ALLOWED_BUSINESS_CODES: ReadonlySet<number> = new Set([-101])
 const HEADER_CONTROL_CHARS = /[\r\n\0]/
+const COOKIE_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_.-]*$/
+
+/**
+ * Distinguish a full Cookie header (`SESSDATA=...; buvid3=...` or `name=value`)
+ * from a bare SESSDATA token (including tokens that happen to end with Base64
+ * `=` / `==` padding or contain non-key characters such as commas before `=`).
+ */
+export function isCookieHeaderFormat(value: string): boolean {
+  const trimmed = value.trim()
+  if (trimmed.length === 0) return false
+  if (trimmed.includes(';')) {
+    const segments = trimmed.split(';').map(part => part.trim()).filter(part => part.length > 0)
+    if (segments.length === 0) return false
+    return segments.every(segment => {
+      const eq = segment.indexOf('=')
+      if (eq <= 0) return false
+      return COOKIE_KEY_PATTERN.test(segment.slice(0, eq).trim())
+    })
+  }
+  const eq = trimmed.indexOf('=')
+  if (eq <= 0) return false
+  const key = trimmed.slice(0, eq).trim()
+  const val = trimmed.slice(eq + 1).trim()
+  if (!COOKIE_KEY_PATTERN.test(key)) return false
+  // Bare tokens with trailing Base64 `=` / `==` padding leave an empty or `=`-only right side.
+  if (val.length === 0 || /^=+$/.test(val)) return false
+  return true
+}
+
+/** Errors on a danmaku segment that must trip the circuit breaker immediately instead of hammering remaining segments. */
+function isDanmakuFatalError(error: unknown): boolean {
+  return error instanceof BilibiliError && (
+    error.code === 'BILIBILI_RISK_CONTROL' ||
+    error.code === 'BILIBILI_TLS_UNTRUSTED' ||
+    error.code === 'BILIBILI_REDIRECT_REFUSED'
+  )
+}
 
 /** Parse and validate a cookie file body (ignoring blank lines and `#` comments). */
 function parseCookieFileContent(raw: string): string | undefined {
@@ -282,6 +334,20 @@ export interface BilibiliOfficialProviderOptions {
   allowUntrustedMediaHosts?: boolean
   /** Optional additional trusted media/CDN domain suffixes. */
   allowedMediaHosts?: readonly string[]
+  /**
+   * Controls which endpoints attach optional user credentials (`SESSDATA`):
+   * - `'minimal'` (default): `/nav` and `/videoshot` are strictly anonymous;
+   *   `/view` and danmaku run anonymous-first (`/view` auto-upgrades to `SESSDATA`
+   *   once on `-101`); `subtitles`, `playurl`, `comments`, and `search` attach
+   *   `SESSDATA` when configured.
+   * - `'all'`: attaches `SESSDATA` across standard API endpoints (except `/nav`
+   *   and `/videoshot`).
+   */
+  credentialScope?: BilibiliCredentialScope
+  /** Optional minimum spacing (ms) between outbound API requests; default 0 (disabled). */
+  minRequestIntervalMs?: number
+  /** Cooldown (ms) applied to subsequent API requests after HTTP 412/429 or risk control; default 1500. Set 0 to disable. */
+  riskCooldownMs?: number
 }
 
 /**
@@ -299,6 +365,9 @@ export class BilibiliOfficialProvider {
   private stateLoaded = false
   private bootstrapAttempted = false
   private stateWriteChain: Promise<void> = Promise.resolve()
+  private readonly apiPacerGate = new AsyncSemaphore(1)
+  private lastApiDispatchAt = 0
+  private riskCooldownUntil = 0
   private readonly danmakuCache: TtlLruCache<string, BilibiliDanmakuResult>
   private readonly danmakuTasks = new KeyedCoalescedTasks<string, BilibiliDanmakuResult>()
   private readonly videoCache: TtlLruCache<string, BilibiliVideoDetail>
@@ -375,36 +444,67 @@ export class BilibiliOfficialProvider {
 
   /** Fetch one video full metadata (auth-isolated short TTL LRU + in-flight coalescing). */
   async video(request: { readonly bvid: string }, signal?: AbortSignal): Promise<BilibiliVideoDetail> {
+    if (this.credentialScope() === 'all') {
+      const userCookie = await this.resolveEffectiveUserCookie()
+      const cacheKey = this.authFingerprint(userCookie) + '|' + request.bvid
+      const cached = this.videoCache.get(cacheKey)
+      if (cached !== undefined) return cached
+      return this.videoTasks.run(cacheKey, async (sharedSignal) => {
+        const data = await this.requestJson('/x/web-interface/view', { bvid: request.bvid }, sharedSignal, undefined, userCookie ?? null)
+        const detail = mapVideoData(data, request.bvid)
+        // Do not cache empty shell payloads (aid === 0 && cid === 0) that could poison downstream tools.
+        if (detail.aid > 0 || detail.cid > 0) {
+          this.videoCache.set(cacheKey, detail)
+        }
+        return detail
+      }, signal)
+    }
+
+    const anonCacheKey = 'anon|' + request.bvid
+    const anonCached = this.videoCache.get(anonCacheKey)
+    if (anonCached !== undefined) return anonCached
     const userCookie = await this.resolveEffectiveUserCookie()
-    const cacheKey = this.authFingerprint(userCookie) + '|' + request.bvid
-    const cached = this.videoCache.get(cacheKey)
-    if (cached !== undefined) return cached
-    return this.videoTasks.run(cacheKey, async (sharedSignal) => {
-      const data = await this.requestJson('/x/web-interface/view', { bvid: request.bvid }, sharedSignal, undefined, userCookie ?? null)
+    const authCacheKey = userCookie !== undefined ? this.authFingerprint(userCookie) + '|' + request.bvid : undefined
+    if (authCacheKey !== undefined) {
+      const authCached = this.videoCache.get(authCacheKey)
+      if (authCached !== undefined) return authCached
+    }
+    const taskKey = 'minimal|' + (authCacheKey ?? anonCacheKey)
+    return this.videoTasks.run(taskKey, async (sharedSignal) => {
+      const againAnon = this.videoCache.get(anonCacheKey)
+      if (againAnon !== undefined) return againAnon
+      if (authCacheKey !== undefined) {
+        const againAuth = this.videoCache.get(authCacheKey)
+        if (againAuth !== undefined) return againAuth
+      }
+      let data: unknown
+      let usedAuth = false
+      try {
+        data = await this.requestJson('/x/web-interface/view', { bvid: request.bvid }, sharedSignal, undefined, null)
+      } catch (error: unknown) {
+        if (
+          userCookie !== undefined &&
+          error instanceof BilibiliError &&
+          error.code === 'BILIBILI_LOGIN_REQUIRED'
+        ) {
+          data = await this.requestJson('/x/web-interface/view', { bvid: request.bvid }, sharedSignal, undefined, userCookie)
+          usedAuth = true
+        } else {
+          throw error
+        }
+      }
       const detail = mapVideoData(data, request.bvid)
       // Do not cache empty shell payloads (aid === 0 && cid === 0) that could poison downstream tools.
       if (detail.aid > 0 || detail.cid > 0) {
-        this.videoCache.set(cacheKey, detail)
+        this.videoCache.set(usedAuth && authCacheKey !== undefined ? authCacheKey : anonCacheKey, detail)
       }
       return detail
     }, signal)
   }
 
   /** Resolve target part cid and duration: explicit cid wins, then 1-based page, else P1. */
-  private resolvePageInfo(detail: BilibiliVideoDetail, cid?: number, page?: number): { cid: number; duration: number } {
-    if (cid !== undefined) {
-      const matched = detail.pages.find(p => p.cid === cid)
-      return { cid, duration: matched?.duration ?? detail.duration }
-    }
-    if (page !== undefined) {
-      const matched = detail.pages.find(p => p.page === page)
-      if (matched === undefined) {
-        throw new BilibiliError('bilibili video ' + detail.bvid + ' does not have part page=' + String(page) + ' (total parts: ' + String(detail.pages.length) + ')', 'BILIBILI_BAD_REQUEST')
-      }
-      const resolvedCid = matched.cid > 0 ? matched.cid : (page === 1 && detail.cid > 0 ? detail.cid : matched.cid)
-      return { cid: resolvedCid, duration: matched.duration }
-    }
-    return { cid: detail.cid, duration: detail.pages[0]?.duration ?? detail.duration }
+  private resolvePageInfo(detail: BilibiliVideoDetail, cid?: number, page?: number): { readonly cid: number; readonly duration: number } {
+    return resolveVideoPageTarget(detail, cid, page)
   }
 
   /** Fetch one video's direct mp4 URL (single-segment durl), promoting an allowlisted backup when the primary is untrusted (e.g. raw-IP PCDN). */
@@ -459,8 +559,8 @@ export class BilibiliOfficialProvider {
 
   /**
    * Fetch preview sprite sheet metadata from `/x/player/videoshot`.
-   * Falls back to an empty object (so callers use the cover image) when a
-   * video has no generated videoshot sprite.
+   * Runs strictly anonymous (never attaches user SESSDATA) and falls back to an
+   * empty object when a video has no generated videoshot sprite.
    */
   async playerInfo(request: { readonly bvid: string; readonly cid: number }, signal?: AbortSignal): Promise<BilibiliPlayerInfo> {
     await this.ensureAnonymousCookies(signal)
@@ -469,7 +569,7 @@ export class BilibiliOfficialProvider {
         bvid: request.bvid,
         cid: request.cid,
         index: 1,
-      }, signal)
+      }, signal, undefined, null)
       return mapVideoshotData(data, this.mediaUrlOptions())
     } catch (error: unknown) {
       if (signal?.aborted === true) throw error
@@ -484,12 +584,12 @@ export class BilibiliOfficialProvider {
     const timeoutMs = this.options.requestTimeoutMs ?? BILIBILI_DEFAULT_REQUEST_TIMEOUT_MS
     let response: Response
     try {
-      response = await fetchWithRetry(absolute, { redirect: 'manual', headers: browserHeaders(this.userAgent()) }, timeoutMs, signal)
+      response = await fetchWithRetry(absolute, { redirect: 'manual', headers: browserHeaders(this.userAgent(), { 'sec-fetch-dest': 'image' }, 'media') }, timeoutMs, signal)
     } catch (cause: unknown) {
       if (signal?.aborted === true) throw cause
       throw requestFailure(cause, absolute, 'bilibili image fetch failed')
     }
-    if (response.status >= 300 && response.status < 400) {
+    if (isRedirectStatus(response.status)) {
       cancelBody(response)
       throw new BilibiliError('bilibili refused an image redirect (HTTP ' + String(response.status) + ')', 'BILIBILI_REDIRECT_REFUSED')
     }
@@ -543,16 +643,18 @@ export class BilibiliOfficialProvider {
    *
    * The XML list endpoint (`x/v1/dm/list.so`) only returns the first ~600
    * lines, so the complete stream comes from the player's 6-minute protobuf
-   * segments (`x/v2/dm/web/seg.so`, segment_index 1..N). The XML endpoint is
-   * kept as a fallback when a segment request fails.
+   * segments (`x/v2/dm/web/seg.so`, segment_index 1..N). Fatal risk-control,
+   * TLS, or redirect errors trip a circuit breaker immediately so remaining
+   * segments are not hammered; XML fallback runs only when segments fail with
+   * non-fatal errors and produce zero entries.
    */
   async danmaku(request: { readonly bvid: string; readonly cid?: number; readonly page?: number }, signal?: AbortSignal): Promise<BilibiliDanmakuResult> {
     await this.ensureAnonymousCookies(signal)
-    const userCookie = await this.resolveEffectiveUserCookie()
+    const dmUserCookie = this.credentialScope() === 'all' ? await this.resolveEffectiveUserCookie() : undefined
     const detail = await this.video({ bvid: request.bvid }, signal)
     const target = this.resolvePageInfo(detail, request.cid, request.page)
     const cid = target.cid
-    const cacheKey = this.authFingerprint(userCookie) + '|' + String(cid)
+    const cacheKey = this.authFingerprint(dmUserCookie) + '|' + String(cid)
     const cached = this.danmakuCache.get(cacheKey)
     if (cached !== undefined) {
       return { ...cached, bvid: request.bvid, title: detail.title }
@@ -563,13 +665,16 @@ export class BilibiliOfficialProvider {
       const segmentCount = Math.min(totalSegments, BILIBILI_DANMAKU_MAX_SEGMENTS)
       const cappedAtSec = totalSegments > BILIBILI_DANMAKU_MAX_SEGMENTS ? BILIBILI_DANMAKU_MAX_SEGMENTS * 360 : undefined
       const segmentResults: (BilibiliDanmakuEntry[] | undefined)[] = new Array(segmentCount)
+      const breaker = new AbortController()
+      const workerSignal = AbortSignal.any([sharedSignal, breaker.signal])
+      let fatalError: unknown
       let incomplete = false
       let nextIndex = 0
       const workerCount = Math.min(BILIBILI_DANMAKU_CONCURRENCY, segmentCount)
-      const isAborted = (): boolean => sharedSignal.aborted
       const workers = Array.from({ length: workerCount }, async () => {
         while (true) {
-          if (isAborted()) throw sharedSignal.reason
+          if (sharedSignal.aborted) throw sharedSignal.reason
+          if (breaker.signal.aborted) break
           const slot = nextIndex++
           if (slot >= segmentCount) break
           try {
@@ -578,29 +683,60 @@ export class BilibiliOfficialProvider {
               oid: cid,
               pid: detail.aid,
               segment_index: slot + 1,
-            }, sharedSignal, userCookie ?? null)
+            }, workerSignal, dmUserCookie ?? null)
             segmentResults[slot] = parseDanmakuSegment(bytes)
           } catch (error: unknown) {
-            if (isAborted()) throw error
+            if (sharedSignal.aborted) throw error
+            if (isDanmakuFatalError(error)) {
+              if (fatalError === undefined) fatalError = error
+              breaker.abort(error)
+              break
+            }
+            if (breaker.signal.aborted) break
             incomplete = true
           }
         }
       })
       await Promise.all(workers)
+      if (sharedSignal.aborted) throw sharedSignal.reason
+      if (fatalError !== undefined) throw fatalError
 
-      const entries: BilibiliDanmakuEntry[] = []
+      let entries: BilibiliDanmakuEntry[] = []
       for (const part of segmentResults) {
         if (part !== undefined) entries.push(...part)
       }
 
-      if (entries.length === 0) {
-        const xml = await this.fetchText('/x/v1/dm/list.so', { oid: cid }, sharedSignal, userCookie ?? null)
+      if (entries.length === 0 && incomplete) {
+        const xml = await this.fetchText('/x/v1/dm/list.so', { oid: cid }, sharedSignal, dmUserCookie ?? null)
         return {
           bvid: request.bvid,
           cid,
           title: detail.title,
           entries: parseDanmakuXml(xml),
-          ...(incomplete ? { incomplete: true } : {}),
+          incomplete: true,
+        }
+      }
+
+      // Anonymous `/x/v2/dm/web/seg.so` applies weight filtering that can drop ~50% of danmaku
+      // on smaller videos, whereas `/x/v1/dm/list.so` returns the full live pool (up to ~1200 lines).
+      // When an anonymous seg.so fetch returns noticeably fewer entries than view.stat.danmaku and
+      // fits within the XML pool window, supplement once with list.so and keep whichever has more.
+      if (
+        !incomplete &&
+        dmUserCookie === undefined &&
+        detail.danmaku > 0 &&
+        entries.length < 1000 &&
+        entries.length < Math.floor(detail.danmaku * 0.85)
+      ) {
+        try {
+          const xml = await this.fetchText('/x/v1/dm/list.so', { oid: cid }, sharedSignal, null)
+          const xmlEntries = parseDanmakuXml(xml)
+          if (xmlEntries.length > entries.length) {
+            entries = xmlEntries
+          }
+        } catch (error: unknown) {
+          if (sharedSignal.aborted) throw error
+          // Non-fatal supplement failure keeps the already-parsed seg.so entries intact.
         }
       }
 
@@ -680,6 +816,7 @@ export class BilibiliOfficialProvider {
     resolvedCookie?: string | null,
   ): Promise<string> {
     const url = buildApiUrl(this.options.baseUrl ?? BILIBILI_DEFAULT_BASE_URL, path, params)
+    await this.paceApiRequest(signal)
     const userCookie = resolvedCookie === undefined ? await this.resolveCookie() : (resolvedCookie ?? undefined)
     const reqAnonEpoch = this.anonStateEpoch
     const cookie = isCredentialSafeUrl(url) ? this.cookieHeader(userCookie) : undefined
@@ -693,7 +830,7 @@ export class BilibiliOfficialProvider {
       if (signal?.aborted === true) throw cause
       throw requestFailure(cause, url)
     }
-    if (response.status >= 300 && response.status < 400) {
+    if (isRedirectStatus(response.status)) {
       cancelBody(response)
       throw new BilibiliError('bilibili refused a redirect (HTTP ' + String(response.status) + ') from ' + url.host, 'BILIBILI_REDIRECT_REFUSED')
     }
@@ -701,9 +838,11 @@ export class BilibiliOfficialProvider {
       cancelBody(response)
       if (response.status === 412) {
         this.invalidateAnonymousRiskState(reqAnonEpoch)
+        this.recordRiskCooldown()
         throw new BilibiliError('bilibili risk control rejected the request (HTTP 412)', 'BILIBILI_RISK_CONTROL', { bilibiliCode: -412 })
       }
       if (response.status === 429) {
+        this.recordRiskCooldown()
         throw new BilibiliError('bilibili rate limited the request (HTTP 429)', 'BILIBILI_RISK_CONTROL')
       }
       throw new BilibiliError('bilibili returned HTTP ' + String(response.status), 'BILIBILI_REQUEST_FAILED')
@@ -731,7 +870,14 @@ export class BilibiliOfficialProvider {
         await this.ensureAnonymousCookies(signal)
         const fresh = await this.resolveWbiKeys(signal, true)
         const resigned = wbiSign(rawParams, fresh.imgKey, fresh.subKey, this.nowSec())
-        return await this.requestJson(path, resigned, signal, undefined, resolvedCookie)
+        try {
+          return await this.requestJson(path, resigned, signal, undefined, resolvedCookie)
+        } catch (retryError: unknown) {
+          if (retryError instanceof BilibiliError && retryError.code === 'BILIBILI_RISK_CONTROL') {
+            this.recordRiskCooldown()
+          }
+          throw retryError
+        }
       }
       throw error
     }
@@ -751,6 +897,7 @@ export class BilibiliOfficialProvider {
     resolvedCookie?: string | null,
   ): Promise<unknown> {
     const url = buildApiUrl(this.options.baseUrl ?? BILIBILI_DEFAULT_BASE_URL, path, params)
+    await this.paceApiRequest(signal)
     const userCookie = resolvedCookie === undefined ? await this.resolveCookie() : (resolvedCookie ?? undefined)
     const reqAnonEpoch = this.anonStateEpoch
     const credentialSafe = isCredentialSafeUrl(url)
@@ -765,7 +912,7 @@ export class BilibiliOfficialProvider {
       if (signal?.aborted === true) throw cause
       throw requestFailure(cause, url)
     }
-    if (response.status >= 300 && response.status < 400) {
+    if (isRedirectStatus(response.status)) {
       cancelBody(response)
       throw new BilibiliError('bilibili refused a redirect (HTTP ' + String(response.status) + ') from ' + url.host, 'BILIBILI_REDIRECT_REFUSED')
     }
@@ -779,9 +926,11 @@ export class BilibiliOfficialProvider {
         const detail = snippet.length > 0 ? ': ' + snippet : ''
         if (response.status === 412) {
           this.invalidateAnonymousRiskState(reqAnonEpoch)
+          this.recordRiskCooldown()
           throw new BilibiliError('bilibili risk control rejected the request (HTTP 412)' + detail, 'BILIBILI_RISK_CONTROL', { cause, bilibiliCode: -412 })
         }
         if (response.status === 429) {
+          this.recordRiskCooldown()
           throw new BilibiliError('bilibili rate limited the request (HTTP 429)' + detail, 'BILIBILI_RISK_CONTROL', { cause })
         }
         throw new BilibiliError('bilibili returned HTTP ' + String(response.status) + detail, 'BILIBILI_REQUEST_FAILED', { cause })
@@ -793,9 +942,11 @@ export class BilibiliOfficialProvider {
       const detail = snippet.length > 0 ? ': ' + snippet : ''
       if (response.status === 412) {
         this.invalidateAnonymousRiskState(reqAnonEpoch)
+        this.recordRiskCooldown()
         throw new BilibiliError('bilibili risk control rejected the request (HTTP 412)' + detail, 'BILIBILI_RISK_CONTROL', { bilibiliCode: -412 })
       }
       if (response.status === 429) {
+        this.recordRiskCooldown()
         throw new BilibiliError('bilibili rate limited the request (HTTP 429)' + detail, 'BILIBILI_RISK_CONTROL')
       }
       throw new BilibiliError('bilibili returned HTTP ' + String(response.status) + detail, 'BILIBILI_REQUEST_FAILED')
@@ -807,12 +958,17 @@ export class BilibiliOfficialProvider {
     if (!codeAllowed) {
       if (envelope.code === -352 || envelope.code === -412) {
         this.invalidateAnonymousRiskState(reqAnonEpoch)
+        if (envelope.code === -412 || response.status === 412) this.recordRiskCooldown()
+      } else if (envelope.code === -799 || envelope.code === -509) {
+        this.recordRiskCooldown()
       } else if (response.status === 412) {
         this.invalidateAnonymousRiskState(reqAnonEpoch)
+        this.recordRiskCooldown()
         const detail = envelope.message.length > 0 ? ': ' + envelope.message : ''
         throw new BilibiliError('bilibili risk control rejected the request (HTTP 412)' + detail, 'BILIBILI_RISK_CONTROL', { bilibiliCode: -412 })
       }
       if (response.status === 429) {
+        this.recordRiskCooldown()
         const mapped = businessError(envelope)
         if (mapped.code === 'BILIBILI_RISK_CONTROL') throw mapped
         const detail = envelope.message.length > 0 ? ': ' + envelope.message : ''
@@ -834,15 +990,18 @@ export class BilibiliOfficialProvider {
     if (!response.ok) {
       if (response.status === 412) {
         this.invalidateAnonymousRiskState(reqAnonEpoch)
+        this.recordRiskCooldown()
         throw new BilibiliError('bilibili risk control rejected the request (HTTP 412)', 'BILIBILI_RISK_CONTROL', { bilibiliCode: -412 })
       }
       if (response.status === 429) {
+        this.recordRiskCooldown()
         throw new BilibiliError('bilibili rate limited the request (HTTP 429)', 'BILIBILI_RISK_CONTROL')
       }
       throw new BilibiliError('bilibili returned HTTP ' + String(response.status), 'BILIBILI_REQUEST_FAILED')
     }
     if (envelope.code === 0 && hasRiskControlVoucher(envelope.data)) {
       this.invalidateAnonymousRiskState(reqAnonEpoch)
+      this.recordRiskCooldown()
       throw new BilibiliError('bilibili risk control returned a verification voucher (v_voucher)', 'BILIBILI_RISK_CONTROL')
     }
     if (this.captureCookies(response)) {
@@ -859,6 +1018,7 @@ export class BilibiliOfficialProvider {
     resolvedCookie?: string | null,
   ): Promise<Uint8Array> {
     const url = buildApiUrl(this.options.baseUrl ?? BILIBILI_DEFAULT_BASE_URL, path, params)
+    await this.paceApiRequest(signal)
     const userCookie = resolvedCookie === undefined ? await this.resolveCookie() : (resolvedCookie ?? undefined)
     const reqAnonEpoch = this.anonStateEpoch
     const cookie = isCredentialSafeUrl(url) ? this.cookieHeader(userCookie) : undefined
@@ -872,17 +1032,23 @@ export class BilibiliOfficialProvider {
       if (signal?.aborted === true) throw cause
       throw requestFailure(cause, url)
     }
-    if (response.status >= 300 && response.status < 400) {
+    if (isRedirectStatus(response.status)) {
       cancelBody(response)
       throw new BilibiliError('bilibili refused a redirect (HTTP ' + String(response.status) + ') from ' + url.host, 'BILIBILI_REDIRECT_REFUSED')
+    }
+    if (response.status === 304) {
+      cancelBody(response)
+      return new Uint8Array()
     }
     if (!response.ok) {
       cancelBody(response)
       if (response.status === 412) {
         this.invalidateAnonymousRiskState(reqAnonEpoch)
+        this.recordRiskCooldown()
         throw new BilibiliError('bilibili risk control rejected the request (HTTP 412)', 'BILIBILI_RISK_CONTROL', { bilibiliCode: -412 })
       }
       if (response.status === 429) {
+        this.recordRiskCooldown()
         throw new BilibiliError('bilibili rate limited the request (HTTP 429)', 'BILIBILI_RISK_CONTROL')
       }
       throw new BilibiliError('bilibili returned HTTP ' + String(response.status), 'BILIBILI_REQUEST_FAILED')
@@ -893,14 +1059,14 @@ export class BilibiliOfficialProvider {
     return readResponseBytesWithLimit(response, BILIBILI_API_RESPONSE_MAX_BYTES, url, 'bilibili binary read failed', signal)
   }
 
-  /** Resolve the WBI key pair, reusing a fresh cached/persisted pair and coalescing concurrent nav requests. */
+  /** Resolve the WBI key pair, reusing a fresh cached/persisted pair and coalescing concurrent nav requests (strictly anonymous). */
   private async resolveWbiKeys(signal?: AbortSignal, bypassDisk = false): Promise<WbiKeyPair> {
     if (!bypassDisk) await this.ensurePersistedStateLoaded(signal)
     const cached = this.wbiKeyPair
     const now = this.now()
     if (cached !== undefined && now - cached.fetchedAt >= 0 && now - cached.fetchedAt < BILIBILI_WBI_KEY_TTL_MS) return cached
     return this.wbiKeyTask.run(async (sharedSignal) => {
-      const data = await this.requestJson('/x/web-interface/nav', {}, sharedSignal, NAV_ALLOWED_BUSINESS_CODES)
+      const data = await this.requestJson('/x/web-interface/nav', {}, sharedSignal, NAV_ALLOWED_BUSINESS_CODES, null)
       const pair = wbiKeysFromData(data, this.now())
       this.wbiKeyPair = pair
       this.schedulePersistState()
@@ -921,12 +1087,12 @@ export class BilibiliOfficialProvider {
       const timeoutMs = this.options.requestTimeoutMs ?? BILIBILI_DEFAULT_REQUEST_TIMEOUT_MS
       let response: Response
       try {
-        response = await fetchWithRetry(url, { redirect: 'manual', headers: browserHeaders(this.userAgent(), { accept: 'application/json' }) }, timeoutMs, sharedSignal)
+        response = await fetchWithRetry(url, { redirect: 'manual', headers: browserHeaders(this.userAgent(), { accept: 'application/json', 'sec-fetch-mode': 'cors' }, 'media') }, timeoutMs, sharedSignal)
       } catch (cause: unknown) {
         if (sharedSignal.aborted) throw cause
         throw requestFailure(cause, url, 'bilibili subtitle fetch failed')
       }
-      if (response.status >= 300 && response.status < 400) {
+      if (isRedirectStatus(response.status)) {
         cancelBody(response)
         throw new BilibiliError('bilibili refused a subtitle redirect (HTTP ' + String(response.status) + ')', 'BILIBILI_REDIRECT_REFUSED')
       }
@@ -966,7 +1132,7 @@ export class BilibiliOfficialProvider {
       try {
         const response = await fetchWithRetry(BILIBILI_COOKIE_BOOTSTRAP_URL, {
           redirect: 'manual',
-          headers: browserHeaders(this.userAgent()),
+          headers: browserHeaders(this.userAgent(), {}, 'navigate'),
         }, timeoutMs, sharedSignal)
         const changed = this.captureCookies(response)
         cancelBody(response)
@@ -1025,7 +1191,7 @@ export class BilibiliOfficialProvider {
 
   /** Normalized API host key used to isolate persisted handshake state across baseUrls. */
   private stateHostKey(): string {
-    return (this.options.baseUrl ?? BILIBILI_DEFAULT_BASE_URL).trim().replace(/\/+$/, '')
+    return normalizeBaseUrlHostKey(this.options.baseUrl ?? BILIBILI_DEFAULT_BASE_URL)
   }
 
   /** Resolved stateFile path with leading `~/` expanded, or undefined when disabled. */
@@ -1039,8 +1205,13 @@ export class BilibiliOfficialProvider {
   private async ensurePersistedStateLoaded(signal?: AbortSignal): Promise<void> {
     const stateFile = this.resolvedStateFile()
     if (this.stateLoaded || stateFile === undefined) return
-    await this.stateLoadTask.run(async () => {
+    await this.stateLoadTask.run(async (sharedSignal) => {
       if (this.stateLoaded) return
+      // Serialize initial disk load behind any already-queued writes (e.g. a 412 risk-control
+      // clear scheduled by video() before the first search/comments call) without spinning on
+      // concurrent future writes; anonStateEpoch guards against concurrent updates during readFile.
+      await this.stateWriteChain
+      if (sharedSignal.aborted) throw sharedSignal.reason
       const loadEpoch = this.anonStateEpoch
       try {
         const raw = await readFile(stateFile, 'utf8')
@@ -1174,8 +1345,8 @@ export class BilibiliOfficialProvider {
           store.hosts[hostKey] = nextEntry
         }
         await mkdir(dirname(stateFile), { recursive: true })
-        const tmpPath = stateFile + '.tmp.' + String(process.pid) + '.' + Math.random().toString(36).slice(2, 8)
-        await writeFile(tmpPath, JSON.stringify(store, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 })
+        const tmpPath = stateFile + '.tmp.' + String(process.pid) + '.' + randomBytes(8).toString('hex')
+        await writeFile(tmpPath, JSON.stringify(store, null, 2) + '\n', { encoding: 'utf8', mode: 0o600, flag: 'wx' })
         try {
           await rename(tmpPath, stateFile)
         } catch {
@@ -1187,6 +1358,57 @@ export class BilibiliOfficialProvider {
     })
   }
 
+  private credentialScope(): BilibiliCredentialScope {
+    return this.options.credentialScope ?? 'minimal'
+  }
+
+  /** Record a short cooldown window after risk-control or rate-limit responses. */
+  private recordRiskCooldown(): void {
+    const configured = this.options.riskCooldownMs ?? BILIBILI_DEFAULT_RISK_COOLDOWN_MS
+    const cooldownMs = Number.isFinite(configured) ? Math.max(0, configured) : 0
+    if (cooldownMs <= 0) return
+    const until = Date.now() + cooldownMs
+    if (until > this.riskCooldownUntil) {
+      this.riskCooldownUntil = until
+    }
+  }
+
+  /**
+   * Enforce optional client-side minimum spacing (`minRequestIntervalMs`) and
+   * post-risk-control cooldown (`riskCooldownMs`) before outbound API calls.
+   * Uses an abort-aware single-permit gate so cancelled waiters leave cleanly
+   * without inflating delay for subsequent callers, and re-checks cooldown
+   * updates after waking so newly triggered 412/429 windows are honored.
+   */
+  private async paceApiRequest(signal?: AbortSignal): Promise<void> {
+    const isAborted = (): boolean => signal?.aborted === true
+    if (isAborted()) throw signal!.reason
+    const rawInterval = this.options.minRequestIntervalMs ?? 0
+    const minInterval = Number.isFinite(rawInterval) ? Math.max(0, rawInterval) : 0
+    if (minInterval === 0 && this.riskCooldownUntil <= Date.now() && this.apiPacerGate.inUse === 0) {
+      return
+    }
+    const release = await this.apiPacerGate.acquire(signal)
+    try {
+      while (true) {
+        if (isAborted()) throw signal!.reason
+        const now = Date.now()
+        const nextAllowed = Math.max(
+          minInterval > 0 && this.lastApiDispatchAt > 0 ? this.lastApiDispatchAt + minInterval : 0,
+          this.riskCooldownUntil,
+        )
+        const waitMs = nextAllowed - now
+        if (waitMs <= 0) {
+          this.lastApiDispatchAt = now
+          return
+        }
+        await sleep(waitMs, signal)
+      }
+    } finally {
+      release()
+    }
+  }
+
   private mediaUrlOptions(): MediaUrlCheckOptions {
     return {
       ...(this.options.allowUntrustedMediaHosts === true ? { allowUntrustedMediaHosts: true } : {}),
@@ -1196,16 +1418,7 @@ export class BilibiliOfficialProvider {
 
   /** Return the resolved user cookie only when the configured baseUrl permits sending credentials. */
   private async resolveEffectiveUserCookie(): Promise<string | undefined> {
-    const rawBase = (this.options.baseUrl ?? BILIBILI_DEFAULT_BASE_URL).trim()
-    let base: URL
-    try {
-      base = new URL(rawBase)
-    } catch (cause: unknown) {
-      throw new BilibiliError('invalid bilibili API baseUrl: ' + rawBase, 'BILIBILI_BAD_REQUEST', { cause })
-    }
-    if (base.protocol !== 'https:' && base.protocol !== 'http:') {
-      throw new BilibiliError('invalid bilibili API baseUrl protocol: ' + base.protocol, 'BILIBILI_BAD_REQUEST')
-    }
+    const base = validateApiBaseUrl(this.options.baseUrl ?? BILIBILI_DEFAULT_BASE_URL)
     if (!isCredentialSafeUrl(base)) return undefined
     return this.resolveCookie()
   }
@@ -1220,22 +1433,21 @@ export class BilibiliOfficialProvider {
    * One Cookie header joining the anonymous jar with the resolved user
    * credential; undefined when both are empty. Keys already supplied inside a
    * full user Cookie header take precedence over anonymous defaults (avoiding
-   * duplicate `buvid3=anon; buvid3=real`). A bare SESSDATA token is wrapped
-   * with its cookie name.
+   * duplicate `buvid3=anon; buvid3=real`). A bare SESSDATA token (including
+   * Base64-padded tokens ending with `=`) is wrapped with `SESSDATA=`.
    * @param userCookie - the optional resolved credential.
    * @returns the header value, when anything is present.
    */
   private cookieHeader(userCookie?: string): string | undefined {
     const parts: string[] = []
-    const userKeys = userCookie !== undefined && userCookie.includes('=')
-      ? cookieKeyNames(userCookie)
-      : undefined
+    const isFullHeader = userCookie !== undefined && isCookieHeaderFormat(userCookie)
+    const userKeys = isFullHeader ? cookieKeyNames(userCookie) : undefined
     for (const [name, value] of this.anonymousCookies) {
       if (userKeys !== undefined && userKeys.has(name)) continue
       parts.push(name + '=' + value)
     }
     if (userCookie !== undefined && userCookie.length > 0) {
-      parts.push(userCookie.includes('=') ? userCookie : 'SESSDATA=' + userCookie)
+      parts.push(isFullHeader ? userCookie : 'SESSDATA=' + userCookie)
     }
     return parts.length > 0 ? parts.join('; ') : undefined
   }

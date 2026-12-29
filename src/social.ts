@@ -126,10 +126,19 @@ function modeMarker(mode: number): string {
   return ''
 }
 
+/** Collapse line breaks inside one rendered danmaku line so untrusted text cannot forge timestamp rows. */
+function singleLineDanmakuText(text: string): string {
+  return text.replace(/[\r\n]+/g, ' ').trim()
+}
+
 /** Count the most repeated danmaku texts (>= 2 occurrences). */
 function topRepeated(entries: readonly BilibiliDanmakuEntry[], limit: number): { text: string; count: number }[] {
   const counts = new Map<string, number>()
-  for (const entry of entries) counts.set(entry.text, (counts.get(entry.text) ?? 0) + 1)
+  for (const entry of entries) {
+    const normalized = singleLineDanmakuText(entry.text)
+    if (normalized.length === 0) continue
+    counts.set(normalized, (counts.get(normalized) ?? 0) + 1)
+  }
   return [...counts.entries()]
     .filter(([, count]) => count >= 2)
     .sort((a, b) => b[1] - a[1])
@@ -152,7 +161,7 @@ export function danmakuValue(
     if (args.mode !== undefined && entry.mode !== args.mode) return false
     if (args.timeFrom !== undefined && entry.time < args.timeFrom) return false
     if (args.timeTo !== undefined && entry.time > args.timeTo) return false
-    if (args.keyword !== undefined && !entry.text.includes(args.keyword)) return false
+    if (args.keyword !== undefined && !singleLineDanmakuText(entry.text).includes(args.keyword)) return false
     return true
   })
   const window = matched.slice(args.offset, args.offset + args.limit)
@@ -168,7 +177,7 @@ export function danmakuValue(
     modesLabel + [...byMode.entries()].sort((a, b) => b[1] - a[1]).map(([mode, count]) => 'm' + String(mode) + '×' + String(count)).join(', '),
   ]
   if (stats.length > 0) {
-    extraHeaderLines.push(repeatedLabel + stats.map(item => '"' + item.text + '"×' + String(item.count)).join(', '))
+    extraHeaderLines.push(repeatedLabel + stats.map(item => '"' + safeSlice(item.text, 120) + '"×' + String(item.count)).join(', '))
   }
   if (meta.cappedAtSec !== undefined) {
     extraHeaderLines.push('note: video exceeds 180m; fetched first 30 segments (up to ' + clock(meta.cappedAtSec) + ')')
@@ -186,7 +195,7 @@ export function danmakuValue(
   let used = 0
   let singleLineTruncated = false
   for (const entry of window) {
-    const line = '[' + clock(entry.time) + '] ' + modeMarker(entry.mode) + entry.text
+    const line = '[' + clock(entry.time) + '] ' + modeMarker(entry.mode) + singleLineDanmakuText(entry.text)
     if (used + line.length + 1 > lineBudget) {
       if (lines.length === 0) {
         lines.push(safeSlice(line, Math.max(64, lineBudget - 20)) + ' ...(truncated)')

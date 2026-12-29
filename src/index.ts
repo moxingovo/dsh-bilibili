@@ -10,20 +10,22 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import { BilibiliOfficialProvider, BILIBILI_DEFAULT_BASE_URL, BILIBILI_DEFAULT_REQUEST_TIMEOUT_MS, BILIBILI_DEFAULT_SUBTITLE_LANGUAGE, BILIBILI_DEFAULT_USER_AGENT, BILIBILI_SEARCH_MAX_PAGE_SIZE, expandHomePath, normalizeAllowedMediaHost } from './provider.ts'
+import { BilibiliOfficialProvider, BILIBILI_DEFAULT_BASE_URL, BILIBILI_DEFAULT_REQUEST_TIMEOUT_MS, BILIBILI_DEFAULT_RISK_COOLDOWN_MS, BILIBILI_DEFAULT_SUBTITLE_LANGUAGE, BILIBILI_DEFAULT_USER_AGENT, BILIBILI_SEARCH_MAX_PAGE_SIZE, expandHomePath, normalizeAllowedMediaHost, validateApiBaseUrl } from './provider.ts'
+import type { BilibiliCredentialScope } from './types.ts'
 import { applyBilibiliSearchTool, applyBilibiliVideoTool, applyBilibiliSubtitleTool, applyBilibiliPlayUrlTool, BILIBILI_SUBTITLES_MAX_CHARS } from './tools.ts'
 import { BILIBILI_FRAMES_DOWNLOAD_TIMEOUT_MS, applyBilibiliFramesTool } from './frames.ts'
 import { applyBilibiliDanmakuTool, applyBilibiliCommentsTool } from './social.ts'
 
-export { BilibiliOfficialProvider, BILIBILI_ALLOWED_AKAMAI_HOST_PATTERN, BILIBILI_ALLOWED_MEDIA_HOST_SUFFIXES, BILIBILI_API_RESPONSE_MAX_BYTES, BILIBILI_BROWSER_HEADERS, BILIBILI_COOKIE_BOOTSTRAP_URL, BILIBILI_DANMAKU_CACHE_TTL_MS, BILIBILI_DANMAKU_CONCURRENCY, BILIBILI_DANMAKU_MAX_SEGMENTS, BILIBILI_DEFAULT_BASE_URL, BILIBILI_DEFAULT_REQUEST_TIMEOUT_MS, BILIBILI_DEFAULT_SUBTITLE_LANGUAGE, BILIBILI_DEFAULT_USER_AGENT, BILIBILI_IMAGE_MAX_BYTES, BILIBILI_PLAYER_CACHE_TTL_MS, BILIBILI_PROVIDER_ID, BILIBILI_SEARCH_CACHE_TTL_MS, BILIBILI_SEARCH_MAX_PAGE_SIZE, BILIBILI_SUBTITLE_MAX_BYTES, BILIBILI_VIDEO_CACHE_TTL_MS, BILIBILI_WBI_KEY_TTL_MS, KeyedCoalescedTasks, TLS_INTERCEPTION_CODES, TtlLruCache, assertAllowedMediaUrl, browserHeaders, buildApiUrl, expandHomePath, hasRiskControlVoucher, isCredentialSafeUrl, isLoopbackHostname, mapPlayUrlData, mapSearchData, mapVideoData, mapVideoshotData, normalizeAllowedMediaHost, parseSubtitleCues, parseViewPoints, previewPicOf, requestFailure, selectSubtitleTrack, subtitleTracks } from './provider.ts'
+export { AsyncSemaphore, BilibiliOfficialProvider, BILIBILI_ALLOWED_AKAMAI_HOST_PATTERN, BILIBILI_ALLOWED_MEDIA_HOST_SUFFIXES, BILIBILI_API_RESPONSE_MAX_BYTES, BILIBILI_BROWSER_HEADERS, BILIBILI_COOKIE_BOOTSTRAP_URL, BILIBILI_DANMAKU_CACHE_TTL_MS, BILIBILI_DANMAKU_CONCURRENCY, BILIBILI_DANMAKU_MAX_SEGMENTS, BILIBILI_DEFAULT_BASE_URL, BILIBILI_DEFAULT_REQUEST_TIMEOUT_MS, BILIBILI_DEFAULT_RISK_COOLDOWN_MS, BILIBILI_DEFAULT_SUBTITLE_LANGUAGE, BILIBILI_DEFAULT_USER_AGENT, BILIBILI_IMAGE_MAX_BYTES, BILIBILI_PLAYER_CACHE_TTL_MS, BILIBILI_PROVIDER_ID, BILIBILI_SEARCH_CACHE_TTL_MS, BILIBILI_SEARCH_MAX_PAGE_SIZE, BILIBILI_SUBTITLE_MAX_BYTES, BILIBILI_VIDEO_CACHE_TTL_MS, BILIBILI_WBI_KEY_TTL_MS, KeyedCoalescedTasks, TLS_INTERCEPTION_CODES, TtlLruCache, assertAllowedMediaUrl, browserHeaders, buildApiUrl, expandHomePath, hasRiskControlVoucher, isCookieHeaderFormat, isCredentialSafeUrl, isLoopbackHostname, isRedirectStatus, mapPlayUrlData, mapSearchData, mapVideoData, mapVideoshotData, normalizeAllowedMediaHost, normalizeBaseUrlHostKey, parseSubtitleCues, parseViewPoints, previewPicOf, requestFailure, resolveVideoPageTarget, selectSubtitleTrack, subtitleTracks, validateApiBaseUrl } from './provider.ts'
 export { avToBv, clearShortLinkCache, extractBvid, resolveBvidInput } from './links.ts'
-export type { BilibiliOfficialProviderOptions, MediaUrlCheckOptions } from './provider.ts'
+export type { BilibiliOfficialProviderOptions, BrowserHeaderProfile, MediaUrlCheckOptions } from './provider.ts'
 export { BILIBILI_ERROR_CODES, BilibiliError } from './types.ts'
 export type {
   BilibiliComment,
   BilibiliCommentRepliesResult,
   BilibiliCommentReply,
   BilibiliCommentsResult,
+  BilibiliCredentialScope,
   BilibiliDanmakuEntry,
   BilibiliDanmakuResult,
   BilibiliErrorCode,
@@ -74,6 +76,7 @@ export { MIXIN_KEY_ENC_TAB, mixinKey, wbiSign } from './wbi.ts'
 export {
   BILIBILI_FRAMES_DEFAULT_COUNT,
   BILIBILI_FRAMES_DOWNLOAD_TIMEOUT_MS,
+  BILIBILI_FRAMES_EXTRACT_CONCURRENCY,
   BILIBILI_FRAMES_MAX_COUNT,
   BILIBILI_FRAMES_MAX_DOWNLOAD_BYTES,
   DEFAULT_FFMPEG_ENV,
@@ -135,6 +138,12 @@ export interface Config {
   cookieFile?: string
   /** Environment variable naming the cookie; defaults to BILIBILI_SESSDATA. */
   cookieEnv?: string
+  /** Credential attachment scope (`minimal` default keeps `/nav`, `/videoshot`, `/view`, and danmaku anonymous-first; `all` attaches across standard APIs). */
+  credentialScope?: BilibiliCredentialScope
+  /** Optional minimum interval (ms) between outbound API requests (default 0, disabled). */
+  minRequestIntervalMs?: number
+  /** Cooldown (ms) applied to subsequent API requests after HTTP 412/429 or risk control (default 1500; 0 disables). */
+  riskCooldownMs?: number
   /** Optional file path to persist non-sensitive anonymous handshake state (WBI keys + allowlisted anonymous cookies such as buvid3; never stores SESSDATA). */
   stateFile?: string
   /** Optional additional trusted media/CDN domain suffixes (for reverse proxies rewriting media URLs). */
@@ -162,6 +171,9 @@ export const Config: z<Config> = z.object({
   cookie: z.string().role('secret'),
   cookieFile: z.string(),
   cookieEnv: z.string().default(DEFAULT_COOKIE_ENV),
+  credentialScope: z.union([z.const('minimal'), z.const('all')]).default('minimal'),
+  minRequestIntervalMs: z.number().step(1).min(0).default(0),
+  riskCooldownMs: z.number().step(1).min(0).default(BILIBILI_DEFAULT_RISK_COOLDOWN_MS),
   stateFile: z.string(),
   allowedMediaHosts: z.array(z.string()),
   ffmpegPath: z.string(),
@@ -173,9 +185,6 @@ export const Config: z<Config> = z.object({
   timeoutMs: z.number().step(1).min(1).default(DEFAULT_BILIBILI_TOOL_TIMEOUT_MS),
   framesTimeoutMs: z.number().step(1).min(1).default(DEFAULT_BILIBILI_FRAMES_TIMEOUT_MS),
 })
-
-/** Complete config after schemastery applies every field default. */
-type ResolvedConfig = Required<Config>
 
 /** A non-blank trimmed string reading of an optional config value. */
 function configured(value: string | undefined): string | undefined {
@@ -228,35 +237,44 @@ const GUIDANCE = "Use bilibili_search to find videos on bilibili.com by keyword;
  * Register the Bilibili provider and all seven tools. Tool registrations are
  * effect-scoped on the plugin's own fiber, so they unregister cleanly with it.
  */
-export function apply(ctx: Context, config: Config): void {
-  const resolved = config as ResolvedConfig
-  const baseUrl = configured(resolved.baseUrl)
+export function apply(ctx: Context, config: Config = {}): void {
+  const baseUrl = configured(config.baseUrl)
   if (baseUrl !== undefined) {
     try {
-      const parsed = new URL(baseUrl)
-      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') throw new Error('scheme must be http or https')
+      validateApiBaseUrl(baseUrl)
     } catch (cause: unknown) {
-      throw new Error('dsh-bilibili: baseUrl must be a valid http(s) URL: ' + String(cause))
+      throw new Error('dsh-bilibili: baseUrl must be a valid http(s) URL without query parameters or embedded credentials: ' + String(cause))
     }
   }
-  const literalCookie = configured(resolved.cookie)
-  const cookieEnvName = configured(resolved.cookieEnv)
-  const rawCookieFile = configured(resolved.cookieFile)
+  const literalCookie = configured(config.cookie)
+  const cookieEnvName = configured(config.cookieEnv ?? DEFAULT_COOKIE_ENV)
+  const rawCookieFile = configured(config.cookieFile)
   const cookieFile = rawCookieFile === undefined ? undefined : expandHomePath(rawCookieFile)
-  const rawStateFile = configured(resolved.stateFile)
+  const rawStateFile = configured(config.stateFile)
   const stateFile = rawStateFile === undefined ? undefined : expandHomePath(rawStateFile)
-  const allowedMediaHosts = configuredAllowedMediaHosts(resolved.allowedMediaHosts)
-  const userAgent = configured(resolved.userAgent) ?? BILIBILI_DEFAULT_USER_AGENT
+  const allowedMediaHosts = configuredAllowedMediaHosts(config.allowedMediaHosts)
+  const userAgent = configured(config.userAgent) ?? BILIBILI_DEFAULT_USER_AGENT
+  const credentialScope = config.credentialScope ?? 'minimal'
+  const minRequestIntervalMs = config.minRequestIntervalMs ?? 0
+  const riskCooldownMs = config.riskCooldownMs ?? BILIBILI_DEFAULT_RISK_COOLDOWN_MS
+  const requestTimeoutMs = config.requestTimeoutMs ?? BILIBILI_DEFAULT_REQUEST_TIMEOUT_MS
+  const searchMaxPageSize = config.searchMaxPageSize ?? 20
+  const subtitleMaxChars = config.subtitleMaxChars ?? BILIBILI_SUBTITLES_MAX_CHARS
+  const timeoutMs = config.timeoutMs ?? DEFAULT_BILIBILI_TOOL_TIMEOUT_MS
+  const framesTimeoutMs = config.framesTimeoutMs ?? DEFAULT_BILIBILI_FRAMES_TIMEOUT_MS
   const provider = new BilibiliOfficialProvider({
     baseUrl: baseUrl ?? BILIBILI_DEFAULT_BASE_URL,
     ...literalCookie === undefined ? {} : { cookie: literalCookie },
     ...cookieFile === undefined ? {} : { cookieFile },
     ...cookieEnvName === undefined ? {} : { cookieEnv: cookieEnvName },
+    credentialScope,
+    minRequestIntervalMs,
+    riskCooldownMs,
     ...stateFile === undefined ? {} : { stateFile },
     ...allowedMediaHosts === undefined ? {} : { allowedMediaHosts },
     userAgent,
-    requestTimeoutMs: resolved.requestTimeoutMs,
-    subtitleLanguage: configured(resolved.subtitleLanguage) ?? BILIBILI_DEFAULT_SUBTITLE_LANGUAGE,
+    requestTimeoutMs,
+    subtitleLanguage: configured(config.subtitleLanguage) ?? BILIBILI_DEFAULT_SUBTITLE_LANGUAGE,
   })
   ctx.systemPrompt.section({
     name: 'tool:bilibili',
@@ -265,10 +283,10 @@ export function apply(ctx: Context, config: Config): void {
     text: GUIDANCE,
     retirement: 'The Bilibili tools are no longer available. Their guidance no longer applies.',
   })
-  applyBilibiliSearchTool(ctx, provider, resolved.searchMaxPageSize, resolved.timeoutMs)
-  applyBilibiliVideoTool(ctx, provider, resolved.timeoutMs, userAgent)
-  applyBilibiliSubtitleTool(ctx, provider, resolved.subtitleMaxChars, resolved.timeoutMs, userAgent)
-  applyBilibiliPlayUrlTool(ctx, provider, resolved.timeoutMs, userAgent)
+  applyBilibiliSearchTool(ctx, provider, searchMaxPageSize, timeoutMs)
+  applyBilibiliVideoTool(ctx, provider, timeoutMs, userAgent)
+  applyBilibiliSubtitleTool(ctx, provider, subtitleMaxChars, timeoutMs, userAgent)
+  applyBilibiliPlayUrlTool(ctx, provider, timeoutMs, userAgent)
   // bilibili_frames is registered on THIS fiber, not inside an
   // `ctx.inject(['attachments'], …)` child. A Cordis child fiber's
   // registrations are visible only to that child's own descendants, so a tool
@@ -277,13 +295,13 @@ export function apply(ctx: Context, config: Config): void {
   // therefore checks `ctx.get('attachments')` when it runs and fails with a
   // structured error where no store is mounted, instead of staying invisible
   // everywhere the host-domain mount is the only mount.
-  const rawFfmpegPath = configured(resolved.ffmpegPath)
+  const rawFfmpegPath = configured(config.ffmpegPath)
   const ffmpegPath = rawFfmpegPath === undefined ? undefined : expandHomePath(rawFfmpegPath)
-  const effectiveFramesTimeout = Math.max(resolved.framesTimeoutMs, resolved.timeoutMs)
+  const effectiveFramesTimeout = Math.max(framesTimeoutMs, timeoutMs)
   const framesDownloadTimeoutMs = resolveFramesDownloadTimeoutMs(
-    resolved.requestTimeoutMs,
-    resolved.timeoutMs,
-    resolved.framesTimeoutMs,
+    requestTimeoutMs,
+    timeoutMs,
+    framesTimeoutMs,
   )
   applyBilibiliFramesTool(ctx, provider, effectiveFramesTimeout, {
     ...(ffmpegPath === undefined ? {} : { ffmpegPath }),
@@ -291,6 +309,6 @@ export function apply(ctx: Context, config: Config): void {
     downloadTimeoutMs: framesDownloadTimeoutMs,
     userAgent,
   })
-  applyBilibiliDanmakuTool(ctx, provider, resolved.timeoutMs, userAgent)
-  applyBilibiliCommentsTool(ctx, provider, resolved.timeoutMs, userAgent)
+  applyBilibiliDanmakuTool(ctx, provider, timeoutMs, userAgent)
+  applyBilibiliCommentsTool(ctx, provider, timeoutMs, userAgent)
 }

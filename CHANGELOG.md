@@ -5,6 +5,16 @@ GitHub Release 正文。因此**第一个 `## ` 小节必须正好等于 `packag
 (例如 `## 0.2.3`),并且这一节要自带完整叙述 —— 正文会一直取到下一个 `## ` 为止；
 这段说明本身不能放在两个版本小节之间,否则会被当作正文一起发出去。
 
+## 0.5.5
+
+(2026-12-30) **适配 DeepSeek Harness `v0.4.1-alpha.1`（补齐 `0.4.1-0` / `cordis@4.3.1-0` / `schemastery@3.21.1-0` `peerDependencies` 预发布区间与开发依赖基线，消除 `npm` 安装时的 `ERESOLVE` 冲突）**。
+
+### DeepSeek Harness `v0.4.1-alpha.1` 兼容更新
+
+- **补齐 `peerDependencies` 预发布版本线**：为 `@deepseek-ai/dsh-{tools,system-prompt,attachment,llm}` 追加 `>=0.4.1-0 <0.5.0-0`，为 `@deepseek-ai/cordis` 追加 `>=4.3.1-0 <5.0.0`，为 `@deepseek-ai/schemastery` 追加 `>=3.21.1-0 <4.0.0`，解决在 `0.4.1-alpha.1` 依赖树下使用 `npm` 严格解析（`includePrerelease: false`）触发 `ERESOLVE` 的问题（`engines.dsh` 维持 `>=0.1.0-0 <0.5.0-0` 不变）。
+- **升级开发依赖与锁文件**：`devDependencies` 与 `package-lock.json` 升级至 `@deepseek-ai/dsh-{tools,system-prompt,attachment,llm}@0.4.1-alpha.1`、`@deepseek-ai/cordis@~4.3.1-alpha.1` 与 `@deepseek-ai/schemastery@~3.21.1-alpha.1`；核查确认插件源码未调用 `cordis@4.3.1-alpha.1` 移除或变更的 API（`isBailed`、`CordisError`、`fiber.uid`、非存活态 `effect`/`on`），无运行时破坏性变更。
+- **防漂移测试、实机冒烟与文档同步**：`tests/bilibili.test.ts` 新增 `>=0.4.1-0`、`>=4.3.1-0`、`>=3.21.1-0` 及双语 README `0.4.1-alpha.1` 防漂移断言；`npm run typecheck`（含 `tests/`）、`npm run build` 与全部 93 项离线测试在 `0.4.1-alpha.1` 依赖树下全部通过；与本版运行时代码一致的实装副本已在 **DeepSeek Harness Desktop `0.4.1-alpha.1`**（PTC 模式）完成全部 7 个工具的真网端到端实机验证（含 `auto` 雪碧图、`extract` 本机 `ffmpeg` 抽帧、AI 字幕/章节、弹幕、评论+楼中楼与结构化报错，7/7 通过）。
+
 ## 0.5.4
 
 (2026-12-29) **基于逐行代码深度审计、独立红队二轮对抗复审与 DeepSeek Harness Desktop `0.4.0-rc.1` 全链路真网端到端实机验证：根治 Protobuf `skipField` `+=` 求值顺序失步与 `HTTP 304` 弹幕空分片误拒、修复 `bilibili_frames` 分 P `cid=0` 兜底与 `stateFile` 读盘竞态、上线双通道凭据隔离（`credentialScope`）与客户端限流/风控冷却、实现同视频并发抽帧去重与 2 路并发上限、彻底消除发布包悬空 `sourceMappingURL` 并对齐 Node 24 与 CI 最小权限**。

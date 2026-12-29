@@ -23,7 +23,7 @@
 
 > 非官方社区插件，与 DeepSeek、哔哩哔哩官方均无关。
 >
-> **Harness 兼容性**：**0.5.4** 已针对 **DeepSeek Harness 0.4.0-rc.1**（`@deepseek-ai/cordis@4.3.0`、`@deepseek-ai/schemastery@3.21.0`）完成全量类型检查（含 `tests/`）、93 项离线测试与 **Desktop 桌面端全部 7 工具真网端到端实机验证**，并声明 `engines.dsh: ">=0.1.0-0 <0.5.0-0"` 覆盖 0.1.0–0.4.x 范围。版本对照见[兼容性](#兼容性)。
+> **Harness 兼容性**：**0.5.5** 已针对 **DeepSeek Harness 0.4.1-alpha.1**（`@deepseek-ai/cordis@4.3.1-alpha.1`、`@deepseek-ai/schemastery@3.21.1-alpha.1`）完成全量类型检查（含 `tests/`）、构建与 93 项离线测试，并声明 `engines.dsh: ">=0.1.0-0 <0.5.0-0"` 覆盖 0.1.0–0.4.x 范围；完全一致的运行时代码已在 **DeepSeek Harness Desktop `0.4.1-alpha.1`**（PTC 模式）及 `0.4.0-rc.1` 上完成 **全部 7 工具真网端到端实机验证**。版本对照见[兼容性](#兼容性)。
 
 ## 安装
 
@@ -175,14 +175,15 @@ npm run build
 
 ## 兼容性说明
 
-- **宿主版本门禁（`engines.dsh`）与 npm `peerDependencies`**：DeepSeek Harness 的 `app-boot` 优先按 `includePrerelease: true` 检查 `engines.dsh`（`>=0.1.0-0 <0.5.0-0`），确保 0.1.0–0.4.x 正常加载并在未来 `0.5.0` 破坏性更新时拦截。npm 解析 `peerDependencies` 默认 `includePrerelease: false`，因此本包在 `peerDependencies` 中显式覆盖各已验证预发布版本线至 `<0.5.0-0`（覆盖 `0.4.0-rc.1`、`@deepseek-ai/cordis@4.3.0` 与 `@deepseek-ai/schemastery@3.21.0`）。
-- **聊天模式工具白名单（DSH `0.3.0-rc.3+`）**：自 DeepSeek Harness `0.3.0-rc.3` 起，内置「聊天模式（Chat mode）」通过工具白名单仅启用 `web_search` 与 `web_fetch`，第三方插件工具（`bilibili_*`）在该模式下不会暴露，请在「标准模式（Standard mode）」或 PTC 模式中使用。
+- **宿主版本门禁（`engines.dsh`）与 npm `peerDependencies`**：DeepSeek Harness 的 `app-boot` 优先按 `includePrerelease: true` 检查 `engines.dsh`（`>=0.1.0-0 <0.5.0-0`），确保 0.1.0–0.4.x 正常加载并在未来 `0.5.0` 破坏性更新时拦截。npm 解析 `peerDependencies` 默认 `includePrerelease: false`，因此本包在 `peerDependencies` 中显式覆盖各已验证预发布版本线至 `<0.5.0-0`（覆盖 `0.4.1-alpha.1`、`0.4.0-rc.1`/`0.4.0-rc.2`、`@deepseek-ai/cordis@4.3.0`–`4.3.1-alpha.1` 与 `@deepseek-ai/schemastery@3.21.0`–`3.21.1-alpha.1`）。
+- **聊天模式工具白名单（DSH `0.3.0-rc.3+`）**：自 DeepSeek Harness `0.3.0-rc.3` 起，内置「聊天模式（Chat mode）」通过工具白名单仅启用 `web_search` 与 `web_fetch`，第三方插件工具（`bilibili_*`）在该模式下不会暴露，请在「智能体模式（PTC，`0.4.1-alpha.1+` 默认）」或「传统/标准模式（`standard`）」中使用。
 - **历史备注（`0.0.1-rc.1/rc.2`）**：上游极早期 rc 包曾引用未发布的 `@deepseek-ai/dsh-type-meta`；若旧解析器命中这些版本，请使用 `npm ci` 或在已有 harness 工作区内执行 `dsh plugin add`。
 
 ## 兼容性
 
 | 插件版本 | DeepSeek Harness | 说明 |
 |---|---|---|
+| 0.5.5 | **0.4.1-alpha.1**（**桌面端 PTC 7 工具全绿实机验证** + typecheck/build/93 项离线测试）；`engines.dsh`: `0.1.0–0.4.x` | 补齐 `peerDependencies` 的 `>=0.4.1-0 <0.5.0-0`（`dsh-*`）、`>=4.3.1-0 <5.0.0`（`cordis`）与 `>=3.21.1-0 <4.0.0`（`schemastery`）预发布区间，消除 `npm` 在 DSH `0.4.1-alpha.1` 依赖树下的 `ERESOLVE` 冲突；升级 `devDependencies` 与 `package-lock.json` 至 `@deepseek-ai/*@0.4.1-alpha.1`、`cordis@~4.3.1-alpha.1` 与 `schemastery@~3.21.1-alpha.1`，同步防漂移单测与双语文档，并在 DSH Desktop `0.4.1-alpha.1`（PTC）实机 7/7 通过。 |
 | 0.5.4 | **0.4.0-rc.1**（**桌面端 7 工具全绿实机验证** + 93 项离线测试）；`engines.dsh`: `0.1.0–0.4.x` | 根治 Protobuf `skipField` `+=` 求值顺序失步、`HTTP 304` 弹幕空分片误拒（`isRedirectStatus`）、`frames.ts` `page=1`/`cid=0` 兜底（复用 `resolveVideoPageTarget`）与 `stateFile` 读盘竞态；新增弹幕 412/429/TLS/重定向熔断、真 0 弹幕缓存与匿名权重裁剪 `list.so` 补全；上线 `credentialScope`（`minimal`/`all`）、取消安全 `minRequestIntervalMs`/`riskCooldownMs` 限流冷却、兼容 `_uuid`/尾随 `=` 的 `isCookieHeaderFormat`、分场景 `api`/`navigate`/`media` 请求头（自定义 UA 不发冲突 `sec-ch-ua*`）、`bilibili_frames` 2 路并发上限 + 同视频下载去重 + 全 PCDN `BILIBILI_FRAMES_UNAVAILABLE`、URL 优先与严格重定向目标解析、脱敏 `validateApiBaseUrl`、单遍 XML 解码、弹幕换行折叠、`playurl` 浏览器 `User-Agent` 提示、关闭 `sourceMap` 清除悬空引用、`ci.yml` `contents: read` 与 `engines.node: ">=24.0.0"`（共 93 项单测；全部 7 工具已在 DSH `0.4.0-rc.1` 真网实机通过）。 |
 | 0.5.3 | **0.4.0-rc.1**（离线验证；0.5.2 已在桌面端 PTC 模式实机验证）；`engines.dsh`: `0.1.0–0.4.x` | 贯通 `cookieFile`/`stateFile`/`ffmpegPath` 前导 `~/` 展开；修复 `bilibili_frames` 60s `downloadTimeoutMs` 被 30s 覆盖、`AV1` 标题劫持短链、`mapSearchData` `review`/`video_review` 与 `mapComment` 字符串 `member.mid` 错配、`videoshot` 哨兵 `0`、Proto3 `t=0s` 弹幕丢弃与评论时间戳溢出；收窄 `akamaized.net` 为 `*-mirrorakam.akamaized.net` 并强校验 `allowedMediaHosts`；加固 `stateFile` 精确时间戳、风控磁盘清除、`anonStateEpoch` 与校验后捕获 Cookie、`v_voucher`/`-799`/`-509`/HTTP 429 风控归类、`/nav` 仅放行 `-101`、分数 `ffmpeg` fps + `maxImages` 钳制 + `image/png` 预检 + `SIGKILL` 升级、CommonMark 链接转义与视觉 UGC 防注入；排除 npm 包内悬空 `*.map` 并在 Release CI 增加 Tag/版本一致性门禁（共 83 项单测）。 |
 | 0.5.2 | **0.4.0-rc.1**（**桌面端 PTC 模式实机验证通过** + 离线验证）；`engines.dsh`: `0.1.0–0.4.x` | 修复真网媒体兼容问题（`assertAllowedMediaUrl` 对白名单内默认端口 `http:` 自动升 `https:`、`urlOf` 规范化 `//` 封面、`playurl` 解析 `backup_url` 并在 `downloadExtractStream` 候选链回退、`-101` 移除未实现的 `BILIBILI_COOKIE_FILE`）；配置层暴露并贯通 `allowedMediaHosts` 反代白名单；补齐系统提示词/`SKILL.md`/UGC 输出的不可信第三方数据防间接提示词注入边界与 `playurl` 会话留痕提示；收紧 `stateFile` 为 `0o600`、默认 UA/`sec-ch-ua` 升级至 Chrome 142，并在 CI/Release 增加 `lib/` 防漂移门禁（共 73 项单测；全部 7 工具已在 DSH `0.4.0-rc.1` 实机通过）。 |
@@ -203,7 +204,7 @@ npm run build
 | 0.2.0–0.2.1 | 0.1.0 – 0.1.6 | `bilibili_playurl` 与 `bilibili_frames` 在这一段落地。 |
 | 0.1.x | 0.1.0 线 | 只有 `bilibili_search` / `bilibili_video` / `bilibili_subtitles`。 |
 
-typecheck（覆盖 `src/` 与 `tests/`）、build 与全部 93 项离线测试针对 `@deepseek-ai/*@0.4.0-rc.1` 通过，且全部 7 个工具已在 DeepSeek Harness 桌面端 `0.4.0-rc.1` 完成真网端到端实机验证。
+typecheck（覆盖 `src/` 与 `tests/`）、build 与全部 93 项离线测试针对 `@deepseek-ai/*@0.4.1-alpha.1`（`cordis@4.3.1-alpha.1`、`schemastery@3.21.1-alpha.1`）通过，且全部 7 个工具已在 DeepSeek Harness 桌面端 `0.4.1-alpha.1`（PTC）及 `0.4.0-rc.1` 完成真网端到端实机验证。
 
 ## 许可证
 

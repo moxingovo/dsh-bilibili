@@ -46,7 +46,16 @@ export declare function parsePlayUrlArgs(args: {
     qn?: number;
 }): BilibiliPlayUrlArgs;
 /** Format one playurl outcome as the model-facing text block. */
-export declare function formatPlayUrlOutput(url: string, quality: number, size: number): string;
+export declare function formatPlayUrlOutput(url: string, quality: number, size: number, dash?: {
+    readonly video?: {
+        readonly width?: number;
+        readonly height?: number;
+        readonly codecs?: string;
+    };
+    readonly audio?: {
+        readonly url: string;
+    };
+}): string;
 /**
  * Validate value constraints the schema DSL cannot express: a non-blank
  * keyword, positive bounded page numbers, and a known sort order.

@@ -12,6 +12,7 @@ import type {
   BilibiliCommentReply,
   BilibiliCommentsResult,
   BilibiliDanmakuEntry,
+  BilibiliDashStream,
   BilibiliPlayUrlResult,
   BilibiliPlayerInfo,
   BilibiliSearchResult,
@@ -191,6 +192,92 @@ export function mapPlayUrlData(data: unknown, bvid: string, cid: number): Bilibi
     ...(backupUrls.length > 0 ? { backupUrls } : {}),
     quality: finiteNumber(record.quality, 0),
     size: finiteNumber(firstRecord.size, 0),
+  }
+}
+
+/**
+ * Map a DASH (`fnval=16`) playurl payload into a normalized video + audio stream
+ * result. B站 serves 1080P and above to logged-in non-VIP accounts only through
+ * DASH (separate video-only and audio-only streams); the legacy `durl` endpoint
+ * caps those accounts at 720P.
+ *
+ * @param data - the envelope data payload.
+ * @param bvid - video BV id.
+ * @param cid - resolved page cid.
+ * @param duration - video duration in seconds, used to estimate stream size.
+ * @returns normalized playurl result carrying the chosen DASH video/audio streams.
+ */
+export function mapDashPlayUrlData(
+  data: unknown,
+  bvid: string,
+  cid: number,
+  duration?: number,
+): BilibiliPlayUrlResult {
+  const record = asRecord(data)
+  const dash = asRecord(record.dash)
+  const videos = asRecordArray(dash.video)
+  const audios = asRecordArray(dash.audio)
+  const pick = (rows: readonly unknown[], preferHighestBitrate: boolean): BilibiliDashStream | undefined => {
+    const candidates = rows
+      .map((row) => {
+        const item = asRecord(row)
+        const url = nonEmptyString(item.baseUrl)?.trim() ?? nonEmptyString(item.base_url)?.trim()
+        if (url === undefined || url.length === 0) return undefined
+        const rawBackups = Array.isArray(item.backup_url)
+          ? item.backup_url
+          : (Array.isArray(item.backupUrl) ? item.backupUrl : [])
+        const backupUrls: string[] = []
+        const seen = new Set<string>([url])
+        for (const raw of rawBackups) {
+          const candidate = nonEmptyString(raw)?.trim()
+          if (candidate === undefined || candidate.length === 0 || seen.has(candidate)) continue
+          seen.add(candidate)
+          backupUrls.push(candidate)
+        }
+        const bandwidth = finiteNumber(item.bandwidth, 0)
+        const streamDuration = finiteNumber(item.duration, duration ?? 0)
+        const size = bandwidth > 0 && streamDuration > 0 ? Math.round((bandwidth / 8) * streamDuration) : 0
+        const codecs = nonEmptyString(item.codecs)
+        const width = finiteNumber(item.width, 0)
+        const height = finiteNumber(item.height, 0)
+        const stream: BilibiliDashStream = {
+          id: finiteNumber(item.id, 0),
+          url,
+          ...(backupUrls.length > 0 ? { backupUrls } : {}),
+          ...(codecs !== undefined ? { codecs } : {}),
+          ...(width > 0 ? { width } : {}),
+          ...(height > 0 ? { height } : {}),
+          ...(bandwidth > 0 ? { bandwidth } : {}),
+          ...(size > 0 ? { size } : {}),
+        }
+        return stream
+      })
+      .filter((item): item is BilibiliDashStream => item !== undefined)
+    if (candidates.length === 0) return undefined
+    const sorted = [...candidates].sort((a, b) => {
+      if (preferHighestBitrate) return (b.bandwidth ?? 0) - (a.bandwidth ?? 0)
+      return (b.id - a.id) || ((b.bandwidth ?? 0) - (a.bandwidth ?? 0))
+    })
+    return sorted[0]
+  }
+  const video = pick(videos, false)
+  if (video === undefined) {
+    throw new BilibiliError('this video exposes no playable DASH video stream', 'BILIBILI_PLAYURL_UNAVAILABLE')
+  }
+  const audio = pick(audios, true)
+  const acceptQuality = Array.isArray(record.accept_quality)
+    ? record.accept_quality.map((q) => finiteNumber(q, 0)).filter((q) => q > 0).sort((a, b) => b - a)
+    : []
+  return {
+    bvid,
+    cid,
+    url: video.url,
+    ...(video.backupUrls !== undefined ? { backupUrls: video.backupUrls } : {}),
+    quality: finiteNumber(record.quality, video.id),
+    size: video.size ?? 0,
+    video,
+    ...(audio !== undefined ? { audio } : {}),
+    ...(acceptQuality.length > 0 ? { acceptQuality } : {}),
   }
 }
 

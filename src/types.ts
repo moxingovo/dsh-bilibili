@@ -184,6 +184,25 @@ export interface BilibiliSubtitlesResult {
 }
 
 /** One direct-play mp4 URL as the playurl endpoint returns it. */
+export interface BilibiliDashStream {
+  /** Bilibili qn id for this stream (e.g. 80 = 1080P). */
+  readonly id: number
+  /** Direct DASH stream URL (video-only or audio-only). */
+  readonly url: string
+  /** Optional fallback URLs from backup_url / backupUrl (deduplicated). */
+  readonly backupUrls?: readonly string[]
+  /** Codec identifier reported by the API (e.g. avc1.640032). */
+  readonly codecs?: string
+  /** Video width in pixels (video streams only). */
+  readonly width?: number
+  /** Video height in pixels (video streams only). */
+  readonly height?: number
+  /** Bandwidth in bits per second when reported. */
+  readonly bandwidth?: number
+  /** Estimated stream size in bytes when derivable from bandwidth and duration. */
+  readonly size?: number
+}
+
 export interface BilibiliPlayUrlResult {
   /** Video BV id. */
   readonly bvid: string
@@ -197,6 +216,12 @@ export interface BilibiliPlayUrlResult {
   readonly quality: number
   /** Encoded file size in bytes. */
   readonly size: number
+  /** When the stream is DASH (separate video + audio), the selected video stream. */
+  readonly video?: BilibiliDashStream
+  /** When the stream is DASH, the highest-bitrate audio stream (audio-only). */
+  readonly audio?: BilibiliDashStream
+  /** All available DASH video quality ids, descending. */
+  readonly acceptQuality?: readonly number[]
 }
 
 /** Player / videoshot metadata relevant to frame viewing. */

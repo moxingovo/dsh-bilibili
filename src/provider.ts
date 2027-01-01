@@ -52,6 +52,7 @@ import {
   mapCommentRepliesData,
   mapCommentReply,
   mapCommentsData,
+  mapDashPlayUrlData,
   mapPlayUrlData,
   mapSearchData,
   mapVideoData,
@@ -122,6 +123,7 @@ export {
   mapCommentRepliesData,
   mapCommentReply,
   mapCommentsData,
+  mapDashPlayUrlData,
   mapPlayUrlData,
   mapSearchData,
   mapVideoData,
@@ -507,14 +509,39 @@ export class BilibiliOfficialProvider {
     return resolveVideoPageTarget(detail, cid, page)
   }
 
-  /** Fetch one video's direct mp4 URL (single-segment durl), promoting an allowlisted backup when the primary is untrusted (e.g. raw-IP PCDN). */
+  /**
+   * Fetch one video's playable stream URL.
+   * For qn >= 80 (1080P+) tries DASH first (fnval=16), because Bilibili only
+   * exposes 1080P to logged-in non-VIP accounts via separate video+audio DASH
+   * streams; falls back to single-segment durl mp4 when DASH is unavailable.
+   * Lower qualities (<= 720P) stay on the compact durl endpoint unless DASH is
+   * explicitly needed for frame extraction.
+   */
   async playurl(request: { readonly bvid: string; readonly cid?: number; readonly page?: number; readonly qn?: number }, signal?: AbortSignal): Promise<BilibiliPlayUrlResult> {
     const detail = await this.video({ bvid: request.bvid }, signal)
     const target = this.resolvePageInfo(detail, request.cid, request.page)
+    const qn = request.qn ?? 64
+    if (qn >= 80) {
+      try {
+        const dashData = await this.requestJson('/x/player/playurl', {
+          bvid: request.bvid,
+          cid: target.cid,
+          qn,
+          fnval: 16,
+          fourk: 1,
+        }, signal)
+        const mapped = this.preferAllowedPlayUrl(mapDashPlayUrlData(dashData, request.bvid, target.cid, target.duration))
+        if (mapped.quality >= qn || (mapped.acceptQuality ?? []).includes(qn)) {
+          return mapped
+        }
+      } catch (error: unknown) {
+        if (signal?.aborted === true) throw error
+      }
+    }
     const data = await this.requestJson('/x/player/playurl', {
       bvid: request.bvid,
       cid: target.cid,
-      qn: request.qn ?? 64,
+      qn,
       fnval: 0,
       platform: 'html5',
       high_quality: 1,
@@ -554,6 +581,9 @@ export class BilibiliOfficialProvider {
       ...(backups.length > 0 ? { backupUrls: backups } : {}),
       quality: result.quality,
       size: result.size,
+      ...(result.video === undefined ? {} : { video: result.video }),
+      ...(result.audio === undefined ? {} : { audio: result.audio }),
+      ...(result.acceptQuality === undefined ? {} : { acceptQuality: result.acceptQuality }),
     }
   }
 

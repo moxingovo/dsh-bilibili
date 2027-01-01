@@ -23,7 +23,7 @@
 
 > 非官方社区插件，与 DeepSeek、哔哩哔哩官方均无关。
 >
-> **Harness 兼容性**：**0.5.5** 已针对 **DeepSeek Harness 0.4.1-alpha.1**（`@deepseek-ai/cordis@4.3.1-alpha.1`、`@deepseek-ai/schemastery@3.21.1-alpha.1`）完成全量类型检查（含 `tests/`）、构建与 93 项离线测试，并声明 `engines.dsh: ">=0.1.0-0 <0.5.0-0"` 覆盖 0.1.0–0.4.x 范围；完全一致的运行时代码已在 **DeepSeek Harness Desktop `0.4.1-alpha.1`**（PTC 模式）及 `0.4.0-rc.1` 上完成 **全部 7 工具真网端到端实机验证**。版本对照见[兼容性](#兼容性)。
+> **Harness 兼容性**：**0.5.6** 已针对 **DeepSeek Harness 0.4.1-alpha.1**（`@deepseek-ai/cordis@4.3.1-alpha.1`、`@deepseek-ai/schemastery@3.21.1-alpha.1`）完成全量类型检查（含 `tests/`）、构建与 100 项离线测试，并声明 `engines.dsh: ">=0.1.0-0 <0.5.0-0"` 覆盖 0.1.0–0.4.x 范围；已在 **DeepSeek Harness `0.4.1-alpha.1`**（PTC 模式，含真网 1080P DASH 下载、`ffmpeg -c copy` 合流与匿名 `qn=80` 回退）及 `0.4.0-rc.1` 上完成真网端到端实机验证。版本对照见[兼容性](#兼容性)。
 
 ## 安装
 
@@ -165,7 +165,7 @@ cp -r node_modules/dsh-plugin-bilibili/skills/* ~/.dsh/skills/
 
 ```sh
 npm ci
-npm test          # 93 项，完全离线（HTTP mock + 本地回环）
+npm test          # 100 项，完全离线（HTTP mock + 本地回环）
 npm run typecheck # 针对已发布的 DeepSeek Harness 包执行（含 src/ 与 tests/）
 npm run build
 ```
@@ -183,6 +183,7 @@ npm run build
 
 | 插件版本 | DeepSeek Harness | 说明 |
 |---|---|---|
+| 0.5.6 | **0.4.1-alpha.1**（**DSH `0.4.1-alpha.1` PTC 真网实机验证** + 1080P DASH 下载/`ffmpeg` 合流/匿名回退 + 100 项离线测试）；`engines.dsh`: `0.1.0–0.4.x` | `bilibili_playurl` 支持已登录非大会员通过 DASH（`fnval=16`）获取 1080P 分离音视频流（PR #6，感谢 `@zty828`），`<= 720P` 与未登录/降级场景保持单文件 `durl` MP4；新增并从包根导出 `mapDashPlayUrlData` 与 `BilibiliDashStream`，扩展 `preferAllowedPlayUrl()` 覆盖 `video`/`audio` 双轨媒体 CDN 白名单提权与 `http -> https` 升级，按 `targetQn` 选轨防大会员越级 4K、`fourk=1` 仅限 `qn >= 120`，风控/重定向/404/-101 直接抛错不二次请求，补齐 `dash.duration`/`timelength` 体积估算兜底、`additionalProperties: false` 安全映射、`codecs` 展示与 7 组新增单测（共 100 项）。 |
 | 0.5.5 | **0.4.1-alpha.1**（**桌面端 PTC 7 工具全绿实机验证** + typecheck/build/93 项离线测试）；`engines.dsh`: `0.1.0–0.4.x` | 补齐 `peerDependencies` 的 `>=0.4.1-0 <0.5.0-0`（`dsh-*`）、`>=4.3.1-0 <5.0.0`（`cordis`）与 `>=3.21.1-0 <4.0.0`（`schemastery`）预发布区间，消除 `npm` 在 DSH `0.4.1-alpha.1` 依赖树下的 `ERESOLVE` 冲突；升级 `devDependencies` 与 `package-lock.json` 至 `@deepseek-ai/*@0.4.1-alpha.1`、`cordis@~4.3.1-alpha.1` 与 `schemastery@~3.21.1-alpha.1`，同步防漂移单测与双语文档，并在 DSH Desktop `0.4.1-alpha.1`（PTC）实机 7/7 通过。 |
 | 0.5.4 | **0.4.0-rc.1**（**桌面端 7 工具全绿实机验证** + 93 项离线测试）；`engines.dsh`: `0.1.0–0.4.x` | 根治 Protobuf `skipField` `+=` 求值顺序失步、`HTTP 304` 弹幕空分片误拒（`isRedirectStatus`）、`frames.ts` `page=1`/`cid=0` 兜底（复用 `resolveVideoPageTarget`）与 `stateFile` 读盘竞态；新增弹幕 412/429/TLS/重定向熔断、真 0 弹幕缓存与匿名权重裁剪 `list.so` 补全；上线 `credentialScope`（`minimal`/`all`）、取消安全 `minRequestIntervalMs`/`riskCooldownMs` 限流冷却、兼容 `_uuid`/尾随 `=` 的 `isCookieHeaderFormat`、分场景 `api`/`navigate`/`media` 请求头（自定义 UA 不发冲突 `sec-ch-ua*`）、`bilibili_frames` 2 路并发上限 + 同视频下载去重 + 全 PCDN `BILIBILI_FRAMES_UNAVAILABLE`、URL 优先与严格重定向目标解析、脱敏 `validateApiBaseUrl`、单遍 XML 解码、弹幕换行折叠、`playurl` 浏览器 `User-Agent` 提示、关闭 `sourceMap` 清除悬空引用、`ci.yml` `contents: read` 与 `engines.node: ">=24.0.0"`（共 93 项单测；全部 7 工具已在 DSH `0.4.0-rc.1` 真网实机通过）。 |
 | 0.5.3 | **0.4.0-rc.1**（离线验证；0.5.2 已在桌面端 PTC 模式实机验证）；`engines.dsh`: `0.1.0–0.4.x` | 贯通 `cookieFile`/`stateFile`/`ffmpegPath` 前导 `~/` 展开；修复 `bilibili_frames` 60s `downloadTimeoutMs` 被 30s 覆盖、`AV1` 标题劫持短链、`mapSearchData` `review`/`video_review` 与 `mapComment` 字符串 `member.mid` 错配、`videoshot` 哨兵 `0`、Proto3 `t=0s` 弹幕丢弃与评论时间戳溢出；收窄 `akamaized.net` 为 `*-mirrorakam.akamaized.net` 并强校验 `allowedMediaHosts`；加固 `stateFile` 精确时间戳、风控磁盘清除、`anonStateEpoch` 与校验后捕获 Cookie、`v_voucher`/`-799`/`-509`/HTTP 429 风控归类、`/nav` 仅放行 `-101`、分数 `ffmpeg` fps + `maxImages` 钳制 + `image/png` 预检 + `SIGKILL` 升级、CommonMark 链接转义与视觉 UGC 防注入；排除 npm 包内悬空 `*.map` 并在 Release CI 增加 Tag/版本一致性门禁（共 83 项单测）。 |
@@ -204,7 +205,7 @@ npm run build
 | 0.2.0–0.2.1 | 0.1.0 – 0.1.6 | `bilibili_playurl` 与 `bilibili_frames` 在这一段落地。 |
 | 0.1.x | 0.1.0 线 | 只有 `bilibili_search` / `bilibili_video` / `bilibili_subtitles`。 |
 
-typecheck（覆盖 `src/` 与 `tests/`）、build 与全部 93 项离线测试针对 `@deepseek-ai/*@0.4.1-alpha.1`（`cordis@4.3.1-alpha.1`、`schemastery@3.21.1-alpha.1`）通过，且全部 7 个工具已在 DeepSeek Harness 桌面端 `0.4.1-alpha.1`（PTC）及 `0.4.0-rc.1` 完成真网端到端实机验证。
+typecheck（覆盖 `src/` 与 `tests/`）、build 与全部 100 项离线测试针对 `@deepseek-ai/*@0.4.1-alpha.1`（`cordis@4.3.1-alpha.1`、`schemastery@3.21.1-alpha.1`）通过，且已在 DeepSeek Harness `0.4.1-alpha.1`（PTC）及 `0.4.0-rc.1` 完成真网端到端实机验证。
 
 ## 许可证
 

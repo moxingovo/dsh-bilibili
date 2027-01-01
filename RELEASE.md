@@ -30,7 +30,7 @@ git fetch origin --tags
 npm ci --registry=https://registry.npmjs.org/
 npm run typecheck   # 覆盖 src/ 与 tests/
 npm run build       # 产物输出至 lib/，随提交一起更新
-npm test            # 93 项离线测试（HTTP mock + 本地回环）
+npm test            # 100 项离线测试（HTTP mock + 本地回环）
 
 # 提前校验 npm 登录状态与真实打包清单（防止先推 Tag 后发包失败）
 npm whoami --registry=https://registry.npmjs.org/
@@ -46,10 +46,10 @@ cd path/to/dsh-bilibili
 git status --short
 git add .github/workflows/ci.yml .github/workflows/release.yml src lib tests skills docs package.json package-lock.json tsconfig.json tsconfig.typecheck.json cordis.patch.yml CHANGELOG.md README.md RELEASE.md
 git --no-pager diff --cached --stat
-git commit -m "release: v0.5.5 — <一句话说明>"
-git tag v0.5.5
+git commit -m "release: v0.5.6 — <一句话说明>"
+git tag v0.5.6
 git push origin main
-git push origin v0.5.5
+git push origin v0.5.6
 ```
 
 推上去之后 `.github/workflows/release.yml` 会依次执行 `npm ci`、`npm test`、`npm run typecheck`、`npm run build`、`npm pack` 并按 `CHANGELOG.md` 首节创建带 `.tgz` 附件的 GitHub Release。
@@ -96,4 +96,5 @@ npm pack --registry=https://registry.npmjs.org/   # 产出 dsh-plugin-bilibili-<
 - `0.5.3`：多轮逐行审计与独立复审收口：`~/` 路径展开、60s `downloadTimeoutMs`、短链 `AV1` 防劫持与并发去重、搜索/评论/雪碧图/Proto3 协议字段修正、`*-mirrorakam.akamaized.net` 收窄与 `allowedMediaHosts` 校验、`stateFile` 防滑动续期与风控磁盘清除、`v_voucher`/限流码、`/nav` 仅容 `-101`、分数 `ffmpeg` fps 与 `maxImages` 钳制、CommonMark 与视觉 UGC 边界、排除悬空 `*.map` 及 Release CI Tag/版本校验（83 项单测）。
 - `0.5.4`：逐行审计 + 独立红队二轮对抗复审 + DSH `0.4.0-rc.1` 7/7 真网实机全绿：根治 Protobuf `skipField` `+=` 求值失步与 `HTTP 304` 弹幕空分片误拒、`frames.ts` 分 P 兜底与 2 路并发/同视频下载去重、`stateFile` 读盘竞态与 `wx` 写入、弹幕熔断/0 弹幕缓存/匿名 `list.so` 补全、双通道 `credentialScope` 与取消安全限流冷却、分场景 `browserHeaders`、URL 优先链接解析、`sourceMap: false` 及 `engines.node >=24.0.0`（93 项单测）。
 - `0.5.5`：适配 DeepSeek Harness `v0.4.1-alpha.1`（补齐 `dsh-* >=0.4.1-0`、`cordis >=4.3.1-0`、`schemastery >=3.21.1-0` `peerDependencies` 预发布区间消除 `npm` `ERESOLVE` 冲突，升级 `devDependencies`/锁文件至 `0.4.1-alpha.1`、`cordis@~4.3.1-alpha.1` 与 `schemastery@~3.21.1-alpha.1`，同步防漂移单测与双语文档；93 项离线单测全绿并在 Desktop `0.4.1-alpha.1` PTC 完成 7/7 真网实机验证）。
+- `0.5.6`：`bilibili_playurl` 支持已登录非大会员通过 DASH（`fnval=16`）获取 1080P 音视频分离流（PR #6），保持 `<= 720P` 与未登录回退单文件 MP4；加固 `video`/`audio` 双轨媒体白名单提权、目标 `qn` 选轨防越级、风控不重试与包根导出（100 项离线单测 + DSH `0.4.1-alpha.1` PTC 与真实 `ffmpeg` 合流实机通过）。
 - 动工具参数或返回结构前先看 `skills/plugin-tool-bilibili/SKILL.md` —— 它和 `README.md`、`docs/README.zh.md`、`tests/` 一起构成对模型/用户的契约，须同步更新。

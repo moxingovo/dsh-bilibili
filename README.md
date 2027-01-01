@@ -20,7 +20,7 @@ frame images only — it never stores or re-uploads videos.
 
 > Unofficial community plugin — not affiliated with DeepSeek or Bilibili.
 >
-> **Harness compatibility**: **0.5.5** is typechecked (including `tests/`), built, and offline-tested (93 tests) against **DeepSeek Harness `0.4.1-alpha.1`** (`@deepseek-ai/cordis@4.3.1-alpha.1`, `@deepseek-ai/schemastery@3.21.1-alpha.1`), declaring `engines.dsh: ">=0.1.0-0 <0.5.0-0"` for the 0.1.0–0.4.x range; its identical runtime code is **live-verified end-to-end (all 7 tools)** on **DeepSeek Harness Desktop `0.4.1-alpha.1`** (PTC mode) as well as `0.4.0-rc.1`. Version map in [Compatibility](#compatibility).
+> **Harness compatibility**: **0.5.6** is typechecked (including `tests/`), built, and offline-tested (100 tests) against **DeepSeek Harness `0.4.1-alpha.1`** (`@deepseek-ai/cordis@4.3.1-alpha.1`, `@deepseek-ai/schemastery@3.21.1-alpha.1`), declaring `engines.dsh: ">=0.1.0-0 <0.5.0-0"` for the 0.1.0–0.4.x range; **live-verified end-to-end** on **DeepSeek Harness `0.4.1-alpha.1`** (PTC mode, including live 1080P DASH download + `ffmpeg -c copy` merge + anonymous `qn=80` fallback) as well as `0.4.0-rc.1`. Version map in [Compatibility](#compatibility).
 
 ## Install
 
@@ -177,7 +177,7 @@ Node 24 or newer (DSH 0.3.0+ requires Node `^24.22.3 || >=26.13.1`):
 
 ```sh
 npm ci
-npm test          # 93 tests, fully offline (mocked HTTP + local loopback)
+npm test          # 100 tests, fully offline (mocked HTTP + local loopback)
 npm run typecheck # runs against the published DeepSeek Harness packages (src/ + tests/)
 npm run build
 ```
@@ -195,6 +195,7 @@ The repo pins its dependency tree in `package-lock.json`, and CI runs exactly th
 
 | Plugin | DeepSeek Harness | Notes |
 |---|---|---|
+| 0.5.6 | **0.4.1-alpha.1** (**live-verified** on DSH `0.4.1-alpha.1` PTC mode + live 1080P DASH download/`ffmpeg` merge/anonymous fallback + 100 offline tests); `engines.dsh`: `0.1.0–0.4.x` | Added 1080P DASH (`fnval=16`) stream support for logged-in non-VIP accounts in `bilibili_playurl` (`qn >= 80`, PR #6 by `@zty828`), keeping `<= 720P` and unauthenticated/downgraded fallback on single-file `durl` MP4; added `mapDashPlayUrlData` & `BilibiliDashStream` (re-exported from package root), dual-track `video`/`audio` media CDN allowlist promotion & `http -> https` upgrade, target `qn` track selection (preventing VIP 4K overshoot), `fourk=1` gating (`qn >= 120`), strict propagation of risk-control/redirect/not-found/login errors without duplicate requests, `dash.duration`/`timelength` size estimation fallback, `additionalProperties: false`-safe tool outputs, `codecs` rendering, and 7 new regression tests (100 tests total). |
 | 0.5.5 | **0.4.1-alpha.1** (**live-verified** on Desktop PTC mode across all 7 tools + typecheck/build/93 offline tests); `engines.dsh`: `0.1.0–0.4.x` | Added `>=0.4.1-0 <0.5.0-0` (`dsh-*`), `>=4.3.1-0 <5.0.0` (`cordis`), and `>=3.21.1-0 <4.0.0` (`schemastery`) prerelease `peerDependencies` ranges to eliminate strict `npm` `ERESOLVE` conflicts on DSH `0.4.1-alpha.1`; upgraded `devDependencies` & `package-lock.json` to `@deepseek-ai/*@0.4.1-alpha.1`, `cordis@~4.3.1-alpha.1`, and `schemastery@~3.21.1-alpha.1`, expanded drift tests, and live-verified all 7 tools on Desktop `0.4.1-alpha.1` (PTC). |
 | 0.5.4 | **0.4.0-rc.1** (**live-verified** on Desktop + 93 offline tests); `engines.dsh`: `0.1.0–0.4.x` | Fixed Protobuf `skipField` `+=` evaluation-order desync on multi-byte varint `field 4/5` metadata, `HTTP 304` empty danmaku segments (`isRedirectStatus`), `frames.ts` `page=1`/`cid=0` fallback (`resolveVideoPageTarget`), and `stateFile` async-clear vs initial-load race; added `danmaku` 412/429/TLS/redirect circuit breaker, clean 0-danmaku caching, and anonymous weight-filtered `list.so` supplement; added `credentialScope` (`minimal`/`all`), cancel-safe `minRequestIntervalMs`/`riskCooldownMs` pacing, `_uuid`/Base64-padded `isCookieHeaderFormat`, `api`/`navigate`/`media` header profiles (no conflicting `sec-ch-ua*` on custom UAs), `bilibili_frames` 2-way concurrency caps + same-video download coalescing + all-PCDN `BILIBILI_FRAMES_UNAVAILABLE`, URL-priority `links.ts` + strict redirect target extraction, sanitized `validateApiBaseUrl`, single-pass XML entity decode, danmaku newline folding, `playurl` `User-Agent` hint, `sourceMap: false` (zero dangling `sourceMappingURL`), `ci.yml` `contents: read`, and `engines.node: ">=24.0.0"` (93 tests; all 7 tools live-verified on DSH `0.4.0-rc.1`). |
 | 0.5.3 | **0.4.0-rc.1** (offline verified; 0.5.2 live-verified on Desktop PTC mode); `engines.dsh`: `0.1.0–0.4.x` | Expanded leading `~/` across `cookieFile`/`stateFile`/`ffmpegPath`; fixed 60s `downloadTimeoutMs` clobbering, `AV1` share-title hijacking, `mapSearchData` `review`/`video_review` & `mapComment` string `member.mid` mapping, videoshot sentinel `0`, Proto3 `t=0s` danmaku, and comment timestamp overflow; tightened `akamaized.net` to `*-mirrorakam.akamaized.net` with validated `allowedMediaHosts`; hardened `stateFile` non-sliding TTL + disk risk-control invalidation + `anonStateEpoch` + post-validation cookie capture, `v_voucher`/`-799`/`-509`/HTTP 429 risk handling, `/nav` `-101`-only tolerance, rational `ffmpeg` fps + `maxImages` clamping + `image/png` precheck + `SIGKILL` escalation, CommonMark-safe search title escaping & full visual UGC boundaries, excluded dangling `*.map` from npm tarball, and added tag/version check in Release CI (83 tests). |
@@ -216,7 +217,7 @@ The repo pins its dependency tree in `package-lock.json`, and CI runs exactly th
 | 0.2.0–0.2.1 | 0.1.0 – 0.1.6 | `bilibili_playurl` and `bilibili_frames` landed here. |
 | 0.1.x | 0.1.0 line | `bilibili_search` / `bilibili_video` / `bilibili_subtitles` only. |
 
-Typecheck (covering `src/` and `tests/`), build, and all 93 offline tests pass against `@deepseek-ai/*@0.4.1-alpha.1` (`cordis@4.3.1-alpha.1`, `schemastery@3.21.1-alpha.1`), and all 7 tools are live-verified end-to-end on DeepSeek Harness Desktop `0.4.1-alpha.1` (PTC) as well as `0.4.0-rc.1`.
+Typecheck (covering `src/` and `tests/`), build, and all 100 offline tests pass against `@deepseek-ai/*@0.4.1-alpha.1` (`cordis@4.3.1-alpha.1`, `schemastery@3.21.1-alpha.1`), and the plugin is live-verified end-to-end on DeepSeek Harness `0.4.1-alpha.1` (PTC) as well as `0.4.0-rc.1`.
 
 ## License
 

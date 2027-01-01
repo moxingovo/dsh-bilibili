@@ -5,6 +5,21 @@ GitHub Release 正文。因此**第一个 `## ` 小节必须正好等于 `packag
 (例如 `## 0.2.3`),并且这一节要自带完整叙述 —— 正文会一直取到下一个 `## ` 为止；
 这段说明本身不能放在两个版本小节之间,否则会被当作正文一起发出去。
 
+## 0.5.6
+
+(2027-01-02) **支持已登录非大会员账号通过 DASH（`fnval=16`）获取 1080P 播放直链（合并外部贡献 PR #6 并加固音视频白名单提权、目标清晰度选轨、匿名回退判定、风控错误传播与包根导出）**。
+
+### 新功能与核心加固
+
+- **1080P DASH 音视频分离流支持（PR #6，感谢 `@zty828`）**：`BilibiliOfficialProvider.playurl()` 在请求 `qn >= 80` 时优先尝试 `/x/player/playurl?fnval=16`（仅 `qn >= 120` 时附带 `fourk=1`），解锁已登录非大会员账号的 1080P 播放直链；新增并导出 `mapDashPlayUrlData()` 与 `BilibiliDashStream` 类型（补齐 `src/index.ts` 包根重导出），`bilibili_playurl` 输出在保留顶层 `{ url, quality, size }` 的基础上新增结构化 `video` / `audio` 字段（严格对齐 `additionalProperties: false`），渲染文本展示分辨率、编码（`codecs`）、估算体积、独立音频流地址及 `ffmpeg -i <video> -i <audio> -c copy <output.mp4>` 合并与 `Referer`/`User-Agent` 提示。
+- **低清晰度与未登录安全回退**：`<= 720P`（含默认 `qn=64` 与 `bilibili_frames` 抽帧使用的 `qn=32/16`）保持单文件 `durl` MP4 路径，不影响抽帧 100 MB 防护；`qn >= 80` 以实际选中视频轨清晰度 `(video.id ?? quality) >= qn` 作为 DASH 达标条件（不再误用 `accept_quality` 列表），确保未登录或降级响应干净回退到单文件 720P MP4；遇到 `BILIBILI_RISK_CONTROL` / `BILIBILI_REDIRECT_REFUSED` / `BILIBILI_NOT_FOUND` / `BILIBILI_LOGIN_REQUIRED` 时直接向上抛出，避免二次重复请求撞风控。
+- **媒体白名单双轨提权、目标 `qn` 选轨与体积估算兜底**：`preferAllowedPlayUrl()` 扩展至同时对 DASH `video` 与 `audio` 执行官方媒体 CDN 白名单提权及默认端口 `http -> https` 升级（压低第三方 PCDN 备链），并使顶层 `url`/`backupUrls` 与提权后的 `video` 严格同步；`mapDashPlayUrlData()` 支持按 `targetQn` 选轨防止大会员请求 `qn=80` 越级 4K、使 `quality` 与实际选中 `video.id` 对齐、在 `audio` 上剥离多余 `width`/`height`、按 `bandwidth × duration`（依次兜底传入时长、`dash.duration`、`timelength`）估算体积，并在估算为 0 时隐藏误导性的 `size ~0 B`。
+
+### 测试与实机验证
+
+- 离线单测由 93 项扩充至 **100 项**（新增 7 组 DASH 与回归单测，覆盖白名单双轨提权、匿名降级回退、VIP 防越级、风控不重试、包根导出与 `bilibili_playurl` 端到端 schema/渲染）；`npm run typecheck`（含 `tests/`）、`npm run build` 与 CI `lib/` 防漂移门禁全部通过。
+- 已在 **DeepSeek Harness `0.4.1-alpha.1`** 真实运行时（含 PTC `run_code` 模式）完成真网实机端到端验收：`qn=80` 实测返回 1080P `avc1.640032` + `mp4a.40.2` 并完成真实 `.m4s` 下载、`ffmpeg -c copy` 合并与 `ffprobe` 校验，`qn=64` 与匿名 `qn=80` 均正确走单文件 720P MP4。
+
 ## 0.5.5
 
 (2026-12-30) **适配 DeepSeek Harness `v0.4.1-alpha.1`（补齐 `0.4.1-0` / `cordis@4.3.1-0` / `schemastery@3.21.1-0` `peerDependencies` 预发布区间与开发依赖基线，消除 `npm` 安装时的 `ERESOLVE` 冲突）**。

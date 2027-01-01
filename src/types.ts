@@ -183,7 +183,7 @@ export interface BilibiliSubtitlesResult {
   readonly viewPoints?: readonly BilibiliViewPoint[]
 }
 
-/** One direct-play mp4 URL as the playurl endpoint returns it. */
+/** One DASH video-only or audio-only stream track. */
 export interface BilibiliDashStream {
   /** Bilibili qn id for this stream (e.g. 80 = 1080P). */
   readonly id: number
@@ -203,14 +203,15 @@ export interface BilibiliDashStream {
   readonly size?: number
 }
 
+/** One direct-play URL result (single-segment mp4 or DASH video + audio) as playurl returns it. */
 export interface BilibiliPlayUrlResult {
   /** Video BV id. */
   readonly bvid: string
   /** The cid used for the request. */
   readonly cid: number
-  /** Direct mp4 URL (single-segment durl). */
+  /** Primary stream URL (single-segment durl mp4, or selected DASH video stream URL). */
   readonly url: string
-  /** Optional fallback stream URLs from durl[0].backup_url (deduplicated against `url`). */
+  /** Optional fallback stream URLs from backup_url (deduplicated against `url`). */
   readonly backupUrls?: readonly string[]
   /** The quality actually granted (qn). */
   readonly quality: number

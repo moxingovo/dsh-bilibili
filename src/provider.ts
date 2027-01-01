@@ -75,6 +75,7 @@ import type {
   BilibiliCredentialScope,
   BilibiliDanmakuEntry,
   BilibiliDanmakuResult,
+  BilibiliDashStream,
   BilibiliPlayUrlResult,
   BilibiliPlayerInfo,
   BilibiliSearchRequest,
@@ -513,9 +514,10 @@ export class BilibiliOfficialProvider {
    * Fetch one video's playable stream URL.
    * For qn >= 80 (1080P+) tries DASH first (fnval=16), because Bilibili only
    * exposes 1080P to logged-in non-VIP accounts via separate video+audio DASH
-   * streams; falls back to single-segment durl mp4 when DASH is unavailable.
-   * Lower qualities (<= 720P) stay on the compact durl endpoint unless DASH is
-   * explicitly needed for frame extraction.
+   * streams; falls back to single-segment durl mp4 when DASH is unavailable or
+   * does not grant the requested quality. Lower qualities (<= 720P) stay on the
+   * compact single-segment durl endpoint, keeping `bilibili_frames` extract
+   * mode on single-file mp4 streams.
    */
   async playurl(request: { readonly bvid: string; readonly cid?: number; readonly page?: number; readonly qn?: number }, signal?: AbortSignal): Promise<BilibiliPlayUrlResult> {
     const detail = await this.video({ bvid: request.bvid }, signal)
@@ -523,19 +525,30 @@ export class BilibiliOfficialProvider {
     const qn = request.qn ?? 64
     if (qn >= 80) {
       try {
-        const dashData = await this.requestJson('/x/player/playurl', {
+        const dashParams: Record<string, string | number> = {
           bvid: request.bvid,
           cid: target.cid,
           qn,
           fnval: 16,
-          fourk: 1,
-        }, signal)
-        const mapped = this.preferAllowedPlayUrl(mapDashPlayUrlData(dashData, request.bvid, target.cid, target.duration))
-        if (mapped.quality >= qn || (mapped.acceptQuality ?? []).includes(qn)) {
+          ...(qn >= 120 ? { fourk: 1 } : {}),
+        }
+        const dashData = await this.requestJson('/x/player/playurl', dashParams, signal)
+        const mapped = this.preferAllowedPlayUrl(
+          mapDashPlayUrlData(dashData, request.bvid, target.cid, target.duration, qn),
+        )
+        if ((mapped.video?.id ?? mapped.quality) >= qn) {
           return mapped
         }
       } catch (error: unknown) {
         if (signal?.aborted === true) throw error
+        if (error instanceof BilibiliError && (
+          error.code === 'BILIBILI_RISK_CONTROL' ||
+          error.code === 'BILIBILI_REDIRECT_REFUSED' ||
+          error.code === 'BILIBILI_NOT_FOUND' ||
+          error.code === 'BILIBILI_LOGIN_REQUIRED'
+        )) {
+          throw error
+        }
       }
     }
     const data = await this.requestJson('/x/player/playurl', {
@@ -550,10 +563,13 @@ export class BilibiliOfficialProvider {
     return this.preferAllowedPlayUrl(mapped)
   }
 
-  /** Promote the first media-allowlisted candidate URL to primary (normalizing default-port http->https) while keeping remaining candidates in backupUrls. */
-  private preferAllowedPlayUrl(result: BilibiliPlayUrlResult): BilibiliPlayUrlResult {
+  /** Promote the first media-allowlisted URL to primary (normalizing default-port http->https) while keeping remaining candidates in backupUrls. */
+  private preferAllowedCandidates(
+    url: string,
+    backupUrls?: readonly string[],
+  ): { readonly url: string; readonly backupUrls?: readonly string[] } {
     const mediaOptions = this.mediaUrlOptions()
-    const allCandidates = [result.url, ...(result.backupUrls ?? [])]
+    const allCandidates = [url, ...(backupUrls ?? [])]
     const trusted: string[] = []
     const untrusted: string[] = []
     const seen = new Set<string>()
@@ -571,18 +587,44 @@ export class BilibiliOfficialProvider {
         }
       }
     }
-    if (trusted.length === 0) return result
+    if (trusted.length === 0) {
+      return backupUrls !== undefined && backupUrls.length > 0 ? { url, backupUrls } : { url }
+    }
     const [primary, ...restTrusted] = trusted
     const backups = [...restTrusted, ...untrusted]
     return {
-      bvid: result.bvid,
-      cid: result.cid,
       url: primary!,
       ...(backups.length > 0 ? { backupUrls: backups } : {}),
+    }
+  }
+
+  /** Apply media-host allowlist promotion and http->https normalization to one DASH stream track. */
+  private preferAllowedDashStream(stream: BilibiliDashStream): BilibiliDashStream {
+    const promoted = this.preferAllowedCandidates(stream.url, stream.backupUrls)
+    const { backupUrls: _prevBackups, ...rest } = stream
+    return {
+      ...rest,
+      url: promoted.url,
+      ...(promoted.backupUrls !== undefined ? { backupUrls: promoted.backupUrls } : {}),
+    }
+  }
+
+  /** Promote the first media-allowlisted candidate URL to primary (normalizing default-port http->https) across durl and DASH video/audio streams while keeping remaining candidates in backupUrls. */
+  private preferAllowedPlayUrl(result: BilibiliPlayUrlResult): BilibiliPlayUrlResult {
+    const video = result.video === undefined ? undefined : this.preferAllowedDashStream(result.video)
+    const audio = result.audio === undefined ? undefined : this.preferAllowedDashStream(result.audio)
+    const top = video !== undefined
+      ? { url: video.url, ...(video.backupUrls !== undefined ? { backupUrls: video.backupUrls } : {}) }
+      : this.preferAllowedCandidates(result.url, result.backupUrls)
+    return {
+      bvid: result.bvid,
+      cid: result.cid,
+      url: top.url,
+      ...(top.backupUrls !== undefined ? { backupUrls: top.backupUrls } : {}),
       quality: result.quality,
       size: result.size,
-      ...(result.video === undefined ? {} : { video: result.video }),
-      ...(result.audio === undefined ? {} : { audio: result.audio }),
+      ...(video === undefined ? {} : { video }),
+      ...(audio === undefined ? {} : { audio }),
       ...(result.acceptQuality === undefined ? {} : { acceptQuality: result.acceptQuality }),
     }
   }

@@ -147,9 +147,10 @@ export declare class BilibiliOfficialProvider {
      * Fetch one video's playable stream URL.
      * For qn >= 80 (1080P+) tries DASH first (fnval=16), because Bilibili only
      * exposes 1080P to logged-in non-VIP accounts via separate video+audio DASH
-     * streams; falls back to single-segment durl mp4 when DASH is unavailable.
-     * Lower qualities (<= 720P) stay on the compact durl endpoint unless DASH is
-     * explicitly needed for frame extraction.
+     * streams; falls back to single-segment durl mp4 when DASH is unavailable or
+     * does not grant the requested quality. Lower qualities (<= 720P) stay on the
+     * compact single-segment durl endpoint, keeping `bilibili_frames` extract
+     * mode on single-file mp4 streams.
      */
     playurl(request: {
         readonly bvid: string;
@@ -157,7 +158,11 @@ export declare class BilibiliOfficialProvider {
         readonly page?: number;
         readonly qn?: number;
     }, signal?: AbortSignal): Promise<BilibiliPlayUrlResult>;
-    /** Promote the first media-allowlisted candidate URL to primary (normalizing default-port http->https) while keeping remaining candidates in backupUrls. */
+    /** Promote the first media-allowlisted URL to primary (normalizing default-port http->https) while keeping remaining candidates in backupUrls. */
+    private preferAllowedCandidates;
+    /** Apply media-host allowlist promotion and http->https normalization to one DASH stream track. */
+    private preferAllowedDashStream;
+    /** Promote the first media-allowlisted candidate URL to primary (normalizing default-port http->https) across durl and DASH video/audio streams while keeping remaining candidates in backupUrls. */
     private preferAllowedPlayUrl;
     /**
      * Fetch preview sprite sheet metadata from `/x/player/videoshot`.

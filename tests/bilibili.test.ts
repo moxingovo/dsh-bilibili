@@ -4288,6 +4288,7 @@ describe('v0.5.4 audit regressions (P0/P1/P2)', () => {
     expect(dash.audio?.url).toBe('https://upos-sz-mirrorcos.bilivideo.com/a128.mp4')
     expect(dash.acceptQuality).toEqual([120, 116, 80, 64, 32, 16])
     expect(playurlCalls.some(u => new URL(u).searchParams.get('fnval') === '16')).toBe(true)
+    expect(playurlCalls.every(u => new URL(u).searchParams.get('fourk') === null)).toBe(true)
 
     playurlCalls.length = 0
     const durl = await provider.playurl({ bvid: 'BV1GJ411x7h7', qn: 64 })
@@ -4325,9 +4326,10 @@ describe('v0.5.4 audit regressions (P0/P1/P2)', () => {
   })
 
   it('mapDashPlayUrlData picks highest id video and highest bandwidth audio, estimates size', () => {
+    expect(plugin.mapDashPlayUrlData).toBe(mapDashPlayUrlData)
     const mapped = mapDashPlayUrlData({
       quality: 80,
-      accept_quality: [80, 64],
+      accept_quality: [80, 64, 80],
       dash: {
         video: [
           { id: 64, baseUrl: 'https://upos-sz-mirrorcos.bilivideo.com/v64.mp4', bandwidth: 1000 },
@@ -4342,5 +4344,285 @@ describe('v0.5.4 audit regressions (P0/P1/P2)', () => {
     expect(mapped.video).toMatchObject({ id: 80, width: 1920, height: 1080, size: 10000, backupUrls: ['https://upos-sz-mirrorcos.bilivideo.com/v80b.mp4'] })
     expect(mapped.audio?.id).toBe(30280)
     expect(mapped.audio?.size).toBe(25000)
+    expect(mapped.acceptQuality).toEqual([80, 64])
+
+    // Falls back to dash.duration and record.timelength when caller omits duration.
+    const fromDashDuration = mapDashPlayUrlData({
+      quality: 80,
+      dash: {
+        duration: 20,
+        video: [{ id: 80, baseUrl: 'https://upos-sz-mirrorcos.bilivideo.com/v80.m4s', bandwidth: 8000 }],
+      },
+    }, 'BV1GJ411x7h7', 222)
+    expect(fromDashDuration.size).toBe(20000)
+
+    const fromTimelength = mapDashPlayUrlData({
+      quality: 80,
+      timelength: 16000,
+      dash: {
+        video: [{ id: 80, baseUrl: 'https://upos-sz-mirrorcos.bilivideo.com/v80.m4s', bandwidth: 8000 }],
+      },
+    }, 'BV1GJ411x7h7', 222)
+    expect(fromTimelength.size).toBe(16000)
+  })
+})
+
+describe('DASH 1080P playurl security and regression coverage', () => {
+  it('promotes allowlisted CDN URLs and upgrades default-port http to https for both DASH video and audio', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = String(input)
+      if (u.includes('www.bilibili.com')) return new Response('', { status: 200 })
+      if (u.includes('/x/web-interface/view')) {
+        return jsonResponse({
+          code: 0, message: '', data: {
+            aid: 11, cid: 222, title: 'DashAllowlist', duration: 100,
+            pages: [{ cid: 222, page: 1, part: 'P1', duration: 100 }],
+          },
+        })
+      }
+      if (u.includes('/x/player/playurl')) {
+        return jsonResponse({
+          code: 0, message: 'OK', data: {
+            quality: 80,
+            accept_quality: [80, 64],
+            dash: {
+              video: [{
+                id: 80,
+                baseUrl: 'https://114.114.114.114/pcdn-v1080.m4s',
+                backup_url: ['http://upos-sz-mirrorcos.bilivideo.com/v1080.m4s'],
+                bandwidth: 4000000,
+                width: 1920,
+                height: 1080,
+                codecs: 'avc1.640032',
+              }],
+              audio: [{
+                id: 30280,
+                baseUrl: 'https://114.114.114.114/pcdn-a128.m4s',
+                backup_url: ['http://upos-sz-mirrorcos.bilivideo.com/a128.m4s'],
+                bandwidth: 192000,
+                codecs: 'mp4a.40.2',
+              }],
+            },
+          },
+        })
+      }
+      throw new Error('unexpected url: ' + u)
+    })
+
+    const provider = new BilibiliOfficialProvider({ riskCooldownMs: 0, cookie: 'SESSDATA=test-token' })
+    const res = await provider.playurl({ bvid: 'BV1GJ411x7h7', qn: 80 })
+    expect(res.url).toBe('https://upos-sz-mirrorcos.bilivideo.com/v1080.m4s')
+    expect(res.video?.url).toBe('https://upos-sz-mirrorcos.bilivideo.com/v1080.m4s')
+    expect(res.backupUrls).toEqual(['https://114.114.114.114/pcdn-v1080.m4s'])
+    expect(res.video?.backupUrls).toEqual(['https://114.114.114.114/pcdn-v1080.m4s'])
+    expect(res.audio?.url).toBe('https://upos-sz-mirrorcos.bilivideo.com/a128.m4s')
+    expect(res.audio?.backupUrls).toEqual(['https://114.114.114.114/pcdn-a128.m4s'])
+  })
+
+  it('falls back to single-file durl when DASH only grants lower quality even if accept_quality lists qn=80', async () => {
+    const fnvals: string[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = String(input)
+      if (u.includes('www.bilibili.com')) return new Response('', { status: 200 })
+      if (u.includes('/x/web-interface/view')) {
+        return jsonResponse({
+          code: 0, message: '', data: {
+            aid: 11, cid: 222, title: 'DashAnonFallback', duration: 100,
+            pages: [{ cid: 222, page: 1, part: 'P1', duration: 100 }],
+          },
+        })
+      }
+      if (u.includes('/x/player/playurl')) {
+        const fnval = new URL(u).searchParams.get('fnval') ?? ''
+        fnvals.push(fnval)
+        if (fnval === '16') {
+          return jsonResponse({
+            code: 0, message: 'OK', data: {
+              quality: 64,
+              accept_quality: [80, 64, 32, 16],
+              dash: {
+                video: [{ id: 64, baseUrl: 'https://upos-sz-mirrorcos.bilivideo.com/v720.m4s', bandwidth: 1600000, width: 1280, height: 720 }],
+                audio: [{ id: 30280, baseUrl: 'https://upos-sz-mirrorcos.bilivideo.com/a128.m4s', bandwidth: 192000 }],
+              },
+            },
+          })
+        }
+        return jsonResponse({
+          code: 0, message: 'OK', data: {
+            quality: 64,
+            durl: [{ url: 'https://upos-sz-mirrorcos.bilivideo.com/durl720.mp4', size: 22000000 }],
+          },
+        })
+      }
+      throw new Error('unexpected url: ' + u)
+    })
+
+    const provider = new BilibiliOfficialProvider({ riskCooldownMs: 0 })
+    const res = await provider.playurl({ bvid: 'BV1GJ411x7h7', qn: 80 })
+    expect(fnvals).toEqual(['16', '0'])
+    expect(res.quality).toBe(64)
+    expect(res.url).toBe('https://upos-sz-mirrorcos.bilivideo.com/durl720.mp4')
+    expect(res.video).toBeUndefined()
+    expect(res.audio).toBeUndefined()
+  })
+
+  it('selects requested qn=80 without overshooting to VIP 4K (id=120) and syncs quality with selected video.id', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = String(input)
+      if (u.includes('www.bilibili.com')) return new Response('', { status: 200 })
+      if (u.includes('/x/web-interface/view')) {
+        return jsonResponse({
+          code: 0, message: '', data: {
+            aid: 11, cid: 222, title: 'DashVip', duration: 60,
+            pages: [{ cid: 222, page: 1, part: 'P1', duration: 60 }],
+          },
+        })
+      }
+      if (u.includes('/x/player/playurl')) {
+        return jsonResponse({
+          code: 0, message: 'OK', data: {
+            quality: 80,
+            accept_quality: [120, 116, 80, 64],
+            dash: {
+              video: [
+                { id: 120, baseUrl: 'https://upos-sz-mirrorcos.bilivideo.com/v4k.m4s', bandwidth: 12000000, width: 3840, height: 2160, codecs: 'hev1.1.6.L150.90' },
+                { id: 116, baseUrl: 'https://upos-sz-mirrorcos.bilivideo.com/v1080p60.m4s', bandwidth: 6000000, width: 1920, height: 1080, codecs: 'avc1.640032' },
+                { id: 80, baseUrl: 'https://upos-sz-mirrorcos.bilivideo.com/v1080-hevc.m4s', bandwidth: 2400000, width: 1920, height: 1080, codecs: 'hev1.1.6.L120.90' },
+                { id: 80, baseUrl: 'https://upos-sz-mirrorcos.bilivideo.com/v1080-avc.m4s', bandwidth: 3600000, width: 1920, height: 1080, codecs: 'avc1.640032' },
+                { id: 64, baseUrl: 'https://upos-sz-mirrorcos.bilivideo.com/v720.m4s', bandwidth: 1600000, width: 1280, height: 720, codecs: 'avc1.64001f' },
+              ],
+              audio: [
+                { id: 30280, baseUrl: 'https://upos-sz-mirrorcos.bilivideo.com/a128.m4s', bandwidth: 192000, codecs: 'mp4a.40.2' },
+              ],
+            },
+          },
+        })
+      }
+      throw new Error('unexpected url: ' + u)
+    })
+
+    const provider = new BilibiliOfficialProvider({ riskCooldownMs: 0, cookie: 'SESSDATA=vip-token' })
+    const res = await provider.playurl({ bvid: 'BV1GJ411x7h7', qn: 80 })
+    expect(res.quality).toBe(80)
+    expect(res.video?.id).toBe(80)
+    expect(res.video?.width).toBe(1920)
+    expect(res.url).toBe('https://upos-sz-mirrorcos.bilivideo.com/v1080-avc.m4s')
+
+    // Even if upstream record.quality claims 80, mapped quality reflects the actual selected video.id (64).
+    const downgraded = mapDashPlayUrlData({
+      quality: 80,
+      accept_quality: [80, 64],
+      dash: {
+        video: [{ id: 64, baseUrl: 'https://upos-sz-mirrorcos.bilivideo.com/v720.m4s', bandwidth: 1600000 }],
+      },
+    }, 'BV1GJ411x7h7', 222, 60, 80)
+    expect(downgraded.quality).toBe(64)
+    expect(downgraded.video?.id).toBe(64)
+  })
+
+  it('propagates risk-control, redirect-refusal, not-found, and login-required errors from DASH without issuing a second playurl call', async () => {
+    const cases: Array<{ label: string; respond: () => Response; expectedCode: string }> = [
+      { label: 'HTTP 412 risk control', respond: () => new Response('blocked', { status: 412 }), expectedCode: 'BILIBILI_RISK_CONTROL' },
+      { label: 'HTTP 302 redirect', respond: () => new Response('', { status: 302, headers: { location: 'https://evil.example/' } }), expectedCode: 'BILIBILI_REDIRECT_REFUSED' },
+      { label: 'business -404', respond: () => jsonResponse({ code: -404, message: 'nothing' }), expectedCode: 'BILIBILI_NOT_FOUND' },
+      { label: 'business -101', respond: () => jsonResponse({ code: -101, message: 'not logged in' }), expectedCode: 'BILIBILI_LOGIN_REQUIRED' },
+    ]
+    for (const tc of cases) {
+      vi.restoreAllMocks()
+      let playurlCalls = 0
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const u = String(input)
+        if (u.includes('www.bilibili.com')) return new Response('', { status: 200 })
+        if (u.includes('/x/web-interface/view')) {
+          return jsonResponse({
+            code: 0, message: '', data: {
+              aid: 11, cid: 222, title: tc.label, duration: 60,
+              pages: [{ cid: 222, page: 1, part: 'P1', duration: 60 }],
+            },
+          })
+        }
+        if (u.includes('/x/player/playurl')) {
+          playurlCalls++
+          return tc.respond()
+        }
+        throw new Error('unexpected url: ' + u)
+      })
+      const provider = new BilibiliOfficialProvider({ riskCooldownMs: 0, cookie: 'SESSDATA=test-token' })
+      await expect(provider.playurl({ bvid: 'BV1GJ411x7h7', qn: 80 })).rejects.toMatchObject({ code: tc.expectedCode })
+      expect(playurlCalls).toBe(1)
+    }
+  })
+
+  it('executes bilibili_playurl tool end-to-end with DASH output schema validation and formatted rendering', async () => {
+    const ctx = await createTestContext()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = String(input)
+      if (u.includes('www.bilibili.com')) return new Response('', { status: 200 })
+      if (u.includes('/x/web-interface/view')) {
+        return jsonResponse({
+          code: 0, message: '', data: {
+            aid: 11, cid: 222, title: 'DashTool', duration: 100,
+            pages: [{ cid: 222, page: 1, part: 'P1', duration: 100 }],
+          },
+        })
+      }
+      if (u.includes('/x/player/playurl')) {
+        return jsonResponse({
+          code: 0, message: 'OK', data: {
+            quality: 80,
+            accept_quality: [80, 64],
+            dash: {
+              video: [{
+                id: 80,
+                baseUrl: 'https://upos-sz-mirrorcos.bilivideo.com/v1080.m4s',
+                backup_url: ['https://upos-sz-mirrorali.bilivideo.com/v1080.m4s'],
+                bandwidth: 4000000,
+                width: 1920,
+                height: 1080,
+                codecs: 'avc1.640032',
+              }],
+              audio: [{
+                id: 30280,
+                baseUrl: 'https://upos-sz-mirrorcos.bilivideo.com/a128.m4s',
+                bandwidth: 192000,
+                codecs: 'mp4a.40.2',
+                // Malformed width/height on audio must never leak past additionalProperties: false.
+                width: 1920,
+                height: 1080,
+              }],
+            },
+          },
+        })
+      }
+      throw new Error('unexpected url: ' + u)
+    })
+    await (ctx.plugin(plugin, { cookie: 'SESSDATA=test-token', riskCooldownMs: 0 })).await()
+
+    const batch = await ctx.tools.execute({
+      signal: new AbortController().signal,
+      calls: [{
+        type: 'tool-call',
+        id: 'c-dash-playurl' as never,
+        name: 'bilibili_playurl',
+        arguments: JSON.stringify({ bvid: 'BV1GJ411x7h7', qn: 80 }),
+      }],
+    })
+    const res = batch.results[0]?.result
+    expect(res?.isError).toBe(false)
+    const rendered = JSON.stringify(res)
+    expect(rendered).toContain('DASH video stream')
+    expect(rendered).toContain('1920x1080')
+    expect(rendered).toContain('avc1.640032')
+    expect(rendered).toContain('DASH audio stream')
+    expect(rendered).toContain('ffmpeg -i <video> -i <audio> -c copy <output.mp4>')
+    expect(rendered).toContain('https://upos-sz-mirrorcos.bilivideo.com/v1080.m4s')
+    expect(rendered).toContain('https://upos-sz-mirrorcos.bilivideo.com/a128.m4s')
+
+    // Zero estimated size should not print misleading "size ~0 B" on DASH header.
+    const noSizeText = formatPlayUrlOutput('https://upos.bilivideo.com/v.m4s', 80, 0, {
+      video: { width: 1920, height: 1080, codecs: 'avc1.640032' },
+    })
+    expect(noSizeText).toContain('DASH video stream (quality qn=80, 1920x1080, avc1.640032):')
+    expect(noSizeText).not.toContain('size ~0 B')
   })
 })

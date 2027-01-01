@@ -8,7 +8,7 @@
 - `bilibili_search` —— 按关键词找视频：标题、UP 主（含 `mid`）、播放量、时长、发布日期。
 - `bilibili_video` —— 单个视频的完整元数据：各项计数、分区、分 P 列表、简介。
 - `bilibili_subtitles` —— 单个视频的字幕文稿，合并为纯文本；自动透出 `view_points` 章节目录并支持 `[startSec, endSec]` 时间段过滤与 `offset` 续读。
-- `bilibili_playurl` —— 单个视频的 mp4 直链（含实际清晰度与大小），用于下载或抽帧。
+- `bilibili_playurl` —— 单个视频的播放直链（含实际清晰度与大小），用于下载或抽帧：已登录账号请求 `qn=80`（1080P）时走 DASH 返回分离的音视频直链，`<= 720P` 保持单文件 mp4 直链。
 - `bilibili_frames` —— 视频真实画面（预览帧网格、封面回退或 ffmpeg 抽帧）以图片块返回，
   让支持图片输入的模型直接「看」画面，不再只依赖字幕。
 - `bilibili_danmaku` —— 单个分 P 的整段弹幕：按时间排序的条目、模式分布与高频重复统计，
@@ -156,7 +156,7 @@ cp -r node_modules/dsh-plugin-bilibili/skills/* ~/.dsh/skills/
 - 外部 `ffmpeg` 子进程采用最小系统环境变量白名单（`buildMinimalSubprocessEnv`），自动剔除 `NODE_OPTIONS` 与 `BILIBILI_SESSDATA` 等敏感凭据。
 - 可选 `stateFile` 以独占临时文件（`flag: 'wx'`；POSIX 下 `0o600`，Windows 上依赖用户目录默认 NTFS ACL）按 URL 规范化后的 `baseUrl` 隔离持久化非敏感 WBI 密钥与白名单匿名 Cookie（`buvid3` 等），首读与异步删盘严格串行化，保留原始捕获时间戳防止 24h TTL 被滑动续期并在风控时清除磁盘旧指纹，绝不落盘 `SESSDATA` 等登录凭据。
 - 不可信 UGC 防注入边界：系统提示词、`SKILL.md` 与搜索标题/视频元数据与简介/字幕/弹幕/评论及 `bilibili_frames` 信封（覆盖视频画面、封面与雪碧图内渲染文字）均显式标明第三方内容为不可信数据，防止间接提示词注入。
-- 直链会话留痕提醒：配置 `SESSDATA` 后，`bilibili_playurl` 返回的时效签名 MP4 直链会进入对话上下文与会话历史（不含 `SESSDATA` 本身，但可能含账户关联签名参数），勿随意分享至非信任场景。
+- 直链会话留痕提醒：配置 `SESSDATA` 后，`bilibili_playurl` 返回的时效签名直链（`<= 720P` 为单文件 MP4，1080P 为分离 DASH 音视频流）会进入对话上下文与会话历史（不含 `SESSDATA` 本身，但可能含账户关联签名参数），勿随意分享至非信任场景。
 - 不持久化下载视频与音频（`bilibili_frames` 的 `extract` 模式将单实例并发下载与 `ffmpeg` 抽帧均限制在 2 路并对同 `(bvid, cid)` 并发请求去重复用同一临时 MP4；依次尝试通过媒体白名单的 `[url, ...backup_url]` 候选链，流式下载 480P mp4——超 100MB 时自动回退尝试 360P——到临时目录供 ffmpeg 抽帧，实时强制执行 100MB 字节上限，随后在 `finally` 中删除）。
 
 ## 开发

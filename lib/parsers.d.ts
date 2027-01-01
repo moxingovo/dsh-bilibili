@@ -48,17 +48,19 @@ export declare function resolveVideoPageTarget(detail: BilibiliVideoDetail, cid?
 export declare function mapPlayUrlData(data: unknown, bvid: string, cid: number): BilibiliPlayUrlResult;
 /**
  * Map a DASH (`fnval=16`) playurl payload into a normalized video + audio stream
- * result. B站 serves 1080P and above to logged-in non-VIP accounts only through
- * DASH (separate video-only and audio-only streams); the legacy `durl` endpoint
- * caps those accounts at 720P.
+ * result. Bilibili serves 1080P and above to logged-in non-VIP accounts only
+ * through DASH (separate video-only and audio-only streams); the legacy `durl`
+ * endpoint caps those accounts at 720P.
  *
  * @param data - the envelope data payload.
  * @param bvid - video BV id.
  * @param cid - resolved page cid.
- * @param duration - video duration in seconds, used to estimate stream size.
+ * @param duration - optional video duration in seconds (falls back to `dash.duration` / `timelength`).
+ * @param targetQn - optional requested qn ceiling; when supplied, prefers exact `id === targetQn`,
+ *   otherwise the highest `id <= targetQn` (preventing VIP accounts from overshooting e.g. to 4K).
  * @returns normalized playurl result carrying the chosen DASH video/audio streams.
  */
-export declare function mapDashPlayUrlData(data: unknown, bvid: string, cid: number, duration?: number): BilibiliPlayUrlResult;
+export declare function mapDashPlayUrlData(data: unknown, bvid: string, cid: number, duration?: number, targetQn?: number): BilibiliPlayUrlResult;
 /** Map `/x/player/videoshot` payload into sprite URLs, grid dimensions, and frame timestamps. */
 export declare function mapVideoshotData(data: unknown, mediaOptions?: MediaUrlCheckOptions): BilibiliPlayerInfo;
 /** Extract the first preview sprite URL from a videoshot or legacy player payload; undefined when absent. */

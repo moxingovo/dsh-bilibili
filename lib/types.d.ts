@@ -171,20 +171,45 @@ export interface BilibiliSubtitlesResult {
     /** Uploader-marked chapter view points returned alongside player metadata, when present. */
     readonly viewPoints?: readonly BilibiliViewPoint[];
 }
-/** One direct-play mp4 URL as the playurl endpoint returns it. */
+/** One DASH video-only or audio-only stream track. */
+export interface BilibiliDashStream {
+    /** Bilibili qn id for this stream (e.g. 80 = 1080P). */
+    readonly id: number;
+    /** Direct DASH stream URL (video-only or audio-only). */
+    readonly url: string;
+    /** Optional fallback URLs from backup_url / backupUrl (deduplicated). */
+    readonly backupUrls?: readonly string[];
+    /** Codec identifier reported by the API (e.g. avc1.640032). */
+    readonly codecs?: string;
+    /** Video width in pixels (video streams only). */
+    readonly width?: number;
+    /** Video height in pixels (video streams only). */
+    readonly height?: number;
+    /** Bandwidth in bits per second when reported. */
+    readonly bandwidth?: number;
+    /** Estimated stream size in bytes when derivable from bandwidth and duration. */
+    readonly size?: number;
+}
+/** One direct-play URL result (single-segment mp4 or DASH video + audio) as playurl returns it. */
 export interface BilibiliPlayUrlResult {
     /** Video BV id. */
     readonly bvid: string;
     /** The cid used for the request. */
     readonly cid: number;
-    /** Direct mp4 URL (single-segment durl). */
+    /** Primary stream URL (single-segment durl mp4, or selected DASH video stream URL). */
     readonly url: string;
-    /** Optional fallback stream URLs from durl[0].backup_url (deduplicated against `url`). */
+    /** Optional fallback stream URLs from backup_url (deduplicated against `url`). */
     readonly backupUrls?: readonly string[];
     /** The quality actually granted (qn). */
     readonly quality: number;
     /** Encoded file size in bytes. */
     readonly size: number;
+    /** When the stream is DASH (separate video + audio), the selected video stream. */
+    readonly video?: BilibiliDashStream;
+    /** When the stream is DASH, the highest-bitrate audio stream (audio-only). */
+    readonly audio?: BilibiliDashStream;
+    /** All available DASH video quality ids, descending. */
+    readonly acceptQuality?: readonly number[];
 }
 /** Player / videoshot metadata relevant to frame viewing. */
 export interface BilibiliPlayerInfo {

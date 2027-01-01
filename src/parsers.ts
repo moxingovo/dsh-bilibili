@@ -12,6 +12,7 @@ import type {
   BilibiliCommentReply,
   BilibiliCommentsResult,
   BilibiliDanmakuEntry,
+  BilibiliDashStream,
   BilibiliPlayUrlResult,
   BilibiliPlayerInfo,
   BilibiliSearchResult,
@@ -191,6 +192,113 @@ export function mapPlayUrlData(data: unknown, bvid: string, cid: number): Bilibi
     ...(backupUrls.length > 0 ? { backupUrls } : {}),
     quality: finiteNumber(record.quality, 0),
     size: finiteNumber(firstRecord.size, 0),
+  }
+}
+
+/**
+ * Map a DASH (`fnval=16`) playurl payload into a normalized video + audio stream
+ * result. Bilibili serves 1080P and above to logged-in non-VIP accounts only
+ * through DASH (separate video-only and audio-only streams); the legacy `durl`
+ * endpoint caps those accounts at 720P.
+ *
+ * @param data - the envelope data payload.
+ * @param bvid - video BV id.
+ * @param cid - resolved page cid.
+ * @param duration - optional video duration in seconds (falls back to `dash.duration` / `timelength`).
+ * @param targetQn - optional requested qn ceiling; when supplied, prefers exact `id === targetQn`,
+ *   otherwise the highest `id <= targetQn` (preventing VIP accounts from overshooting e.g. to 4K).
+ * @returns normalized playurl result carrying the chosen DASH video/audio streams.
+ */
+export function mapDashPlayUrlData(
+  data: unknown,
+  bvid: string,
+  cid: number,
+  duration?: number,
+  targetQn?: number,
+): BilibiliPlayUrlResult {
+  const record = asRecord(data)
+  const dash = asRecord(record.dash)
+  const videos = asRecordArray(dash.video)
+  const audios = asRecordArray(dash.audio)
+  const dashDuration = finiteNumber(dash.duration, 0)
+  const timelengthSec = finiteNumber(record.timelength, 0) / 1000
+  const fallbackDuration = duration !== undefined && Number.isFinite(duration) && duration > 0
+    ? duration
+    : (dashDuration > 0 ? dashDuration : (timelengthSec > 0 ? timelengthSec : 0))
+  const pick = (rows: readonly unknown[], isAudio: boolean): BilibiliDashStream | undefined => {
+    const candidates = rows
+      .map((row) => {
+        const item = asRecord(row)
+        const url = nonEmptyString(item.baseUrl)?.trim() ?? nonEmptyString(item.base_url)?.trim()
+        if (url === undefined || url.length === 0) return undefined
+        const rawBackups = Array.isArray(item.backup_url) && item.backup_url.length > 0
+          ? item.backup_url
+          : (Array.isArray(item.backupUrl) ? item.backupUrl : [])
+        const backupUrls: string[] = []
+        const seen = new Set<string>([url])
+        for (const raw of rawBackups) {
+          const candidate = nonEmptyString(raw)?.trim()
+          if (candidate === undefined || candidate.length === 0 || seen.has(candidate)) continue
+          seen.add(candidate)
+          backupUrls.push(candidate)
+        }
+        const bandwidth = finiteNumber(item.bandwidth, 0)
+        const itemDuration = finiteNumber(item.duration, 0)
+        const streamDuration = itemDuration > 0 ? itemDuration : fallbackDuration
+        const size = bandwidth > 0 && streamDuration > 0 ? Math.round((bandwidth / 8) * streamDuration) : 0
+        const codecs = nonEmptyString(item.codecs)?.trim()
+        const width = isAudio ? 0 : finiteNumber(item.width, 0)
+        const height = isAudio ? 0 : finiteNumber(item.height, 0)
+        const stream: BilibiliDashStream = {
+          id: finiteNumber(item.id, 0),
+          url,
+          ...(backupUrls.length > 0 ? { backupUrls } : {}),
+          ...(codecs !== undefined && codecs.length > 0 ? { codecs } : {}),
+          ...(width > 0 ? { width } : {}),
+          ...(height > 0 ? { height } : {}),
+          ...(bandwidth > 0 ? { bandwidth } : {}),
+          ...(size > 0 ? { size } : {}),
+        }
+        return stream
+      })
+      .filter((item): item is BilibiliDashStream => item !== undefined)
+    if (candidates.length === 0) return undefined
+    if (isAudio) {
+      return [...candidates].sort((a, b) => (b.bandwidth ?? 0) - (a.bandwidth ?? 0))[0]
+    }
+    if (targetQn !== undefined && Number.isFinite(targetQn) && targetQn > 0) {
+      const exact = candidates.filter((item) => item.id === targetQn)
+      if (exact.length > 0) {
+        return [...exact].sort((a, b) => (b.bandwidth ?? 0) - (a.bandwidth ?? 0))[0]
+      }
+      const atOrBelow = candidates.filter((item) => item.id <= targetQn)
+      if (atOrBelow.length > 0) {
+        return [...atOrBelow].sort((a, b) => (b.id - a.id) || ((b.bandwidth ?? 0) - (a.bandwidth ?? 0)))[0]
+      }
+      // Every stream exceeds targetQn: pick the closest quality above targetQn rather than jumping to 4K.
+      return [...candidates].sort((a, b) => (a.id - b.id) || ((b.bandwidth ?? 0) - (a.bandwidth ?? 0)))[0]
+    }
+    return [...candidates].sort((a, b) => (b.id - a.id) || ((b.bandwidth ?? 0) - (a.bandwidth ?? 0)))[0]
+  }
+  const video = pick(videos, false)
+  if (video === undefined) {
+    throw new BilibiliError('this video exposes no playable DASH video stream', 'BILIBILI_PLAYURL_UNAVAILABLE')
+  }
+  const audio = pick(audios, true)
+  const acceptQuality = Array.isArray(record.accept_quality)
+    ? [...new Set(record.accept_quality.map((q) => finiteNumber(q, 0)).filter((q) => q > 0))].sort((a, b) => b - a)
+    : []
+  const quality = video.id > 0 ? video.id : finiteNumber(record.quality, 0)
+  return {
+    bvid,
+    cid,
+    url: video.url,
+    ...(video.backupUrls !== undefined ? { backupUrls: video.backupUrls } : {}),
+    quality,
+    size: video.size ?? 0,
+    video,
+    ...(audio !== undefined ? { audio } : {}),
+    ...(acceptQuality.length > 0 ? { acceptQuality } : {}),
   }
 }
 

@@ -11,6 +11,7 @@ import type { GenericCallView, ToolResult } from '@deepseek-ai/dsh-tools'
 import { resolveBvidInput } from './links.ts'
 import { BilibiliError } from './types.ts'
 import type {
+  BilibiliDashStream,
   BilibiliProviderLike,
   BilibiliSearchOrder,
   BilibiliSearchResult,
@@ -113,11 +114,30 @@ export function parsePlayUrlArgs(args: { bvid?: string; cid?: number; page?: num
 }
 
 /** Format one playurl outcome as the model-facing text block. */
-export function formatPlayUrlOutput(url: string, quality: number, size: number): string {
+export function formatPlayUrlOutput(url: string, quality: number, size: number, dash?: {
+  readonly video?: { readonly width?: number; readonly height?: number; readonly codecs?: string }
+  readonly audio?: { readonly url: string }
+}): string {
   const sizeText = size >= 1024 * 1024
     ? (size / 1024 / 1024).toFixed(1) + ' MB'
     : size >= 1024 ? Math.round(size / 1024) + ' KB' : String(size) + ' B'
-  return 'Direct mp4 URL (quality qn=' + String(quality) + ', size ' + sizeText + '):\n' + url +
+  const videoMeta: string[] = ['quality qn=' + String(quality)]
+  if (dash?.video !== undefined) {
+    if (dash.video.width !== undefined && dash.video.height !== undefined) {
+      videoMeta.push(String(dash.video.width) + 'x' + String(dash.video.height))
+    }
+    if (dash.video.codecs !== undefined && dash.video.codecs.trim().length > 0) {
+      videoMeta.push(dash.video.codecs.trim())
+    }
+    if (size > 0) videoMeta.push('size ~' + sizeText)
+  }
+  const header = dash?.video !== undefined
+    ? 'DASH video stream (' + videoMeta.join(', ') + '):'
+    : 'Direct mp4 URL (quality qn=' + String(quality) + ', size ' + sizeText + '):'
+  const audioBlock = dash?.audio !== undefined
+    ? '\nDASH audio stream (separate; download both or pass Referer/User-Agent headers, then merge with ffmpeg -i <video> -i <audio> -c copy <output.mp4>):\n' + dash.audio.url
+    : ''
+  return header + '\n' + url + audioBlock +
     '\nNote: stream URL expires in ~2 hours, requires HTTP headers "Referer: https://www.bilibili.com/" and a browser "User-Agent", and may carry signed session-linked query parameters when SESSDATA is configured — avoid sharing raw URLs outside trusted chats.'
 }
 
@@ -660,7 +680,7 @@ export function applyBilibiliPlayUrlTool(ctx: Context, service: BilibiliProvider
   ctx.tools.register(defineTool({
     name: 'bilibili_playurl',
     host: 'independent',
-    description: 'Fetch the direct mp4 play URL for one bilibili video by bvid (supports multi-part videos via page or cid). Returns the stream URL, the granted quality, and the encoded size. Use for downloads or frame extraction; higher qualities require a logged-in cookie.',
+    description: 'Fetch the direct play URL for one bilibili video by bvid (supports multi-part videos via page or cid). Returns the granted quality and stream URL(s): qn=80 (1080P) and above use DASH and return separate video and audio URLs (combine with ffmpeg -i video -i audio -c copy output.mp4), while lower qn returns a single mp4 URL. A logged-in cookie is required for 1080P.',
     parameters: {
       bvid: { type: 'string', required: true, description: 'The video BV/av id or share link (e.g. BV1GJ411x7h7).' },
       page: { type: 'number', description: 'Optional 1-based part number for multi-part videos.' },
@@ -675,9 +695,35 @@ export function applyBilibiliPlayUrlTool(ctx: Context, service: BilibiliProvider
           url: { type: 'string', required: true },
           quality: { type: 'number', required: true },
           size: { type: 'number', required: true },
+          video: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              id: { type: 'number', required: true },
+              url: { type: 'string', required: true },
+              backupUrls: { type: 'array', items: { type: 'string' } },
+              codecs: { type: 'string' },
+              width: { type: 'number' },
+              height: { type: 'number' },
+              bandwidth: { type: 'number' },
+              size: { type: 'number' },
+            },
+          },
+          audio: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              id: { type: 'number', required: true },
+              url: { type: 'string', required: true },
+              backupUrls: { type: 'array', items: { type: 'string' } },
+              codecs: { type: 'string' },
+              bandwidth: { type: 'number' },
+              size: { type: 'number' },
+            },
+          },
         },
       },
-      render: (_args, value) => [{ type: 'text', text: formatPlayUrlOutput(value.url, value.quality, value.size) }],
+      render: (_args, value) => [{ type: 'text', text: formatPlayUrlOutput(value.url, value.quality, value.size, value) }],
     },
     timeoutMs,
     isConcurrencySafe: () => true,
@@ -685,7 +731,31 @@ export function applyBilibiliPlayUrlTool(ctx: Context, service: BilibiliProvider
       try {
         const input = parsePlayUrlArgs({ ...args, bvid: await resolveBvidInput(args.bvid, exec.signal, userAgent) })
         const result = await service.playurl(input, exec.signal)
-        return { url: result.url, quality: result.quality, size: result.size }
+        const toVideoOutput = (stream: BilibiliDashStream) => ({
+          id: stream.id,
+          url: stream.url,
+          ...(stream.backupUrls === undefined ? {} : { backupUrls: [...stream.backupUrls] }),
+          ...(stream.codecs === undefined ? {} : { codecs: stream.codecs }),
+          ...(stream.width === undefined ? {} : { width: stream.width }),
+          ...(stream.height === undefined ? {} : { height: stream.height }),
+          ...(stream.bandwidth === undefined ? {} : { bandwidth: stream.bandwidth }),
+          ...(stream.size === undefined ? {} : { size: stream.size }),
+        })
+        const toAudioOutput = (stream: BilibiliDashStream) => ({
+          id: stream.id,
+          url: stream.url,
+          ...(stream.backupUrls === undefined ? {} : { backupUrls: [...stream.backupUrls] }),
+          ...(stream.codecs === undefined ? {} : { codecs: stream.codecs }),
+          ...(stream.bandwidth === undefined ? {} : { bandwidth: stream.bandwidth }),
+          ...(stream.size === undefined ? {} : { size: stream.size }),
+        })
+        return {
+          url: result.url,
+          quality: result.quality,
+          size: result.size,
+          ...(result.video === undefined ? {} : { video: toVideoOutput(result.video) }),
+          ...(result.audio === undefined ? {} : { audio: toAudioOutput(result.audio) }),
+        }
       } catch (error: unknown) {
         rethrowBilibiliToolError(error)
       }
